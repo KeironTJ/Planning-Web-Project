@@ -3,10 +3,19 @@
 ## Purpose
 
 Defines forecast measures, source mappings, record grain, and data quality
-requirements. Proposed mappings and unresolved rules are not approved for use.
-The [project approach](approach.md) records investigation and delivery steps.
+requirements. This is a technical reference, not a record that a measure has
+been approved. Read status terms as follows:
 
-## 1. Forecast measures
+- **Current implementation** describes application behaviour, not business
+  approval or source validity.
+- **Proposed** or **candidate** describes a rule or feature that is not
+  approved for use.
+- **Unresolved** identifies a question that still needs evidence or an
+  accountable decision.
+
+The [project approach](approach.md) records analysis findings and planned work.
+
+## 1. Forecast measures (working definitions)
 
 | Project / measure | Definition | Horizon |
 | --- | --- | --- |

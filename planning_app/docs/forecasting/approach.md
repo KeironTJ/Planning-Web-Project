@@ -14,7 +14,13 @@ each separately and the combined workflow end to end.
 The [overview](README.md) defines the scope; the [data contract](data-contract.md)
 records source definitions and findings.
 
-## Delivery stages
+## How to read this document
+
+The stages below describe the planned method, not completed work. Findings in
+the later sections are tied to the named captures and comparisons; they do not
+by themselves establish source approval or assessment attainment.
+
+## Planned delivery stages
 
 ### 1. Define the business problem
 
@@ -23,7 +29,7 @@ of over- or under-forecasting. Confirm horizons, groups, and how known orders
 will contribute alongside forecast new intake. Output is measured at shipment,
 not invoice or production-completion date.
 
-**Output:** forecast definitions and measurable acceptance criteria agreed
+**Planned output:** forecast definitions and measurable acceptance criteria agreed
 before final evaluation.
 
 ### 2. Prepare reliable history
@@ -47,7 +53,8 @@ as a worklist; save a separate extract for the same dates once corrections are
 available in Planning. Choose training and evaluation windows later, not
 when reviewing coverage.
 
-**Output:** a reconciled dataset and data-quality report for the first target.
+**Planned output:** a reconciled dataset and data-quality report for the first
+target.
 
 ### 3. Explore demand
 
@@ -70,7 +77,7 @@ Examine how much intake eventually ships, how long it takes, and how amendments
 and cancellations vary by customer and work content. Recent unshipped intake
 must not be treated as lost or cancelled.
 
-**Output:** EDA findings that justify preparation, features, and candidate
+**Planned output:** EDA findings that justify preparation, features, and candidate
 models, including whether groups need separate treatment.
 
 ### 4. Establish benchmarks
@@ -83,7 +90,7 @@ historical cutoffs across the full 12-16-week output horizon.
 Fit preprocessing on training data only and use information available at each
 cutoff. Reserve a final holdout for evaluation after model selection.
 
-**Output:** repeatable baseline results by group and horizon.
+**Planned output:** repeatable baseline results by group and horizon.
 
 ### 5. Develop and tune models
 
@@ -104,7 +111,7 @@ development period. Apply the selected settings to an untouched or
 prospective holdout, review errors by period and relevant group, and retain
 the simpler approach unless complexity adds useful value.
 
-**Output:** a justified model choice and final holdout results.
+**Planned output:** a justified model choice and final holdout results.
 
 ### 6. Deliver and monitor
 
@@ -115,7 +122,8 @@ selectable model. Review usability with intended users.
 Store issued forecasts and compare them with actuals. Agree review, retraining,
 and replacement criteria; keep forecasting separate from live planning changes.
 
-**Output:** a usable workflow, feedback, monitoring, and project evaluation.
+**Planned output:** a usable workflow, feedback, monitoring, and project
+evaluation.
 
 ## Evaluation
 
@@ -132,9 +140,11 @@ accuracy. Record unsuccessful experiments too.
 
 ## Project report and evidence
 
-This documentation will support my AI Level 7 project report. Each stage will
-record the findings, decisions, alternatives, and outcomes needed to explain
-the work. Mapping to the exact assessment criteria remains to be done.
+This is a project working record, not the final AI Level 7 report. For each
+completed check, retain the question, source and version, method, result,
+decision, and limitation. Planned stages are not evidence that work is
+complete. The [L7 evidence index](l7-evidence-map.md) locates project
+artifacts; it does not assess personal contribution or criterion attainment.
 
 Keep review evidence from both environments. Development notes show why
 checks or workflows changed; production notes show what happened after
@@ -144,7 +154,7 @@ report, record the environment-qualified extract reference (for example
 on its own is not unique across environments. Link related decisions in
 the report rather than copying notes between databases.
 
-| Report area | Project evidence |
+| Report area | Evidence to locate or produce |
 | --- | --- |
 | Business and system understanding | Planning needs, forecast definitions, Epicor mappings, and release/job/assembly relationships |
 | Data preparation and governance | Profiles, UOM and cancellation rules, reconciliation, access controls, and dataset versions |
@@ -158,11 +168,9 @@ and why refreshed operational tables cannot reconstruct an earlier order book.
 The [data contract](data-contract.md#local-data-checks) holds the supporting
 findings rather than duplicating them here.
 
-Keep the question, method, source/date or dataset version, result, and decision
-for each substantial check. Use approved aggregates or anonymised examples in
-the report. Personal reflection will accompany the technical evidence as the
-work develops; development assistance should follow the course's assessment
-rules.
+Use approved aggregates or anonymised examples. Personal reflection and
+statements about individual contribution must come from the apprentice's own
+account; technical records do not establish them.
 
 ### Why Project 1 uses Epicor order date
 
@@ -175,14 +183,20 @@ in October, although receipt date gave closer monthly totals in both months.
 The project uses order date for period assignment and keeps receipt date
 as a separate field.
 
-The pre-final-week and final pivots, plus Shop, reproduced the published
-weekly totals for August-October, apart from a seven-pence difference in
-week 39. In week 40, Finance had moved a customer stock order from week 37
-to week 40 for reporting. A fresh Epicor export matched the local import
-for all three orders checked; the stock order's source date and GBP value
-had not changed. That is why published SOI is a cross-check rather than
-the forecast source: it includes Shop and manual adjustments that a
-refreshed VA05 extract does not reproduce.
+Rechecking the August-October preparation pivots against the Week 45 SOI
+report, the pre-final-week VA05 totals plus final-week VA05 and Shop matched
+12 of 13 published weekly totals for weeks 31-43. The reconstructed week 39
+total is £0.0747 higher than the report (about seven pence). This verifies
+weekly GBP only; order counts, quantities/UOM, and source completeness still
+need reconciliation. Keep the residual visible rather than treating this as
+full data approval.
+
+In week 40, Finance had moved a customer stock order from week 37 to week 40
+for reporting. A fresh Epicor export matched the local import for all three
+orders checked; the stock order's source date and GBP value had not changed.
+That is why published SOI is a cross-check rather than the forecast source:
+it includes Shop and manual adjustments that a refreshed VA05 extract does
+not reproduce.
 
 ### Review feedback
 

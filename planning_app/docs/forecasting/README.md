@@ -614,6 +614,8 @@ automatically.
 
 - [Project approach](approach.md): lifecycle, evaluation, and AI Level 7 report
   evidence.
+- [L7 evidence index](l7-evidence-map.md): pointers to project artifacts
+  relevant to Method 1 KSBs; not an assessment or personal reflection.
 - [Data contract](data-contract.md): definitions, source mappings, findings, and
   outstanding data decisions.
 

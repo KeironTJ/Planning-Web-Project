@@ -41,6 +41,9 @@ MANIFEST
 # Local business data and extracts, regardless of file format
 /planning_app/data/
 
+# Apprenticeship assessment reference files kept locally
+/apprenticeship/
+
 # ── Flask / Werkzeug ──────────────────────────────────────────────────────────
 instance/
 .webassets-cache
