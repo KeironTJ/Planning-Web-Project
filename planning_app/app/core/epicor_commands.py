@@ -77,7 +77,7 @@ def sync_command(baqs: tuple[str, ...], params: tuple[str, ...]) -> None:
         flask epicor sync
         flask epicor sync stock
         flask epicor sync production_output -p DateFrom=2026-07-04 -p DateTo=2026-07-04
-        flask epicor sync sales_closed -p OrderDateFrom=01/01/2026 -p OrderDateTo=04/07/2026
+        flask epicor sync sales_closed -p OrderDateFrom=2026-01-01 -p OrderDateTo=2026-07-04
     """
     if baqs:
         invalid = [k for k in baqs if k not in REGISTRY]

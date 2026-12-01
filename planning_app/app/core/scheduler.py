@@ -27,31 +27,13 @@ logger = logging.getLogger(__name__)
 
 
 def _resolve_item_params(item) -> dict | None:
-    """
-    Return runtime params for a SyncJobItem, handling the sales_closed
-    UK-format date conversion.
-    """
-    from datetime import date as _date
-
+    """Return runtime params for a SyncJobItem."""
     params = item.resolved_params()
     if not params:
         return None
     if item.importer_key == "transport_manifest":
         from app.transport.manifest_importer import manifest_date_params
         return manifest_date_params(params) or None
-
-    # sales_closed BAQ expects UK-format dates (dd/mm/yyyy);
-    # we store them as ISO (YYYY-MM-DD) for the date picker.
-    if item.importer_key == "sales_closed":
-        def _to_uk(iso_str):
-            try:
-                return _date.fromisoformat(iso_str).strftime("%d/%m/%Y")
-            except (ValueError, TypeError):
-                return iso_str
-        if "OrderDateFrom" in params:
-            params["OrderDateFrom"] = _to_uk(params["OrderDateFrom"])
-        if "OrderDateTo" in params:
-            params["OrderDateTo"] = _to_uk(params["OrderDateTo"])
 
     return params
 

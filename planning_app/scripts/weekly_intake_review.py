@@ -339,9 +339,9 @@ def verify_weeks(
         raise ValueError("Independent SQL returned weeks outside the completed series.")
 
 
-def review(
-    database: Path, extract_id: int, output: Path, *, mix: bool = False, history: bool = False,
-) -> list[IntakeWeek]:
+def verified_weekly_rows(
+    database: Path, extract_id: int, *, mix: bool = False, history: bool = False,
+) -> tuple[list[dict[str, str]], list[IntakeWeek], list[str]]:
     if history and mix:
         raise ValueError("Mix review is only available for the 2026 calendar.")
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as db:
@@ -406,6 +406,15 @@ def review(
         "net_gbp": f"{week.net_gbp:.4f}" if week.net_gbp is not None else "",
         "void_gbp": f"{week.void_gbp:.4f}" if week.net_gbp is not None else "",
     } for week in weeks]
+    return rows, weeks, mix_summary
+
+
+def review(
+    database: Path, extract_id: int, output: Path, *, mix: bool = False, history: bool = False,
+) -> list[IntakeWeek]:
+    rows, weeks, mix_summary = verified_weekly_rows(
+        database, extract_id, mix=mix, history=history,
+    )
     if output.exists():
         with output.open(newline="", encoding="utf-8") as file:
             if list(csv.DictReader(file)) != rows:
@@ -415,7 +424,7 @@ def review(
             writer = csv.DictWriter(file, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
-    print(f"{prefix}-{extract_id}: {len(weeks)} completed weeks matched independent SQL.")
+    print(f"{rows[0]['extract']}: {len(weeks)} completed weeks matched independent SQL.")
     print(f"Verified dataset: {output}")
     if mix_summary:
         print("\n".join(mix_summary))

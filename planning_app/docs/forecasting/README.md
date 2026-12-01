@@ -77,16 +77,66 @@ and development model comparisons.
 **Investigated:** existing importers, a local sales-order extract, and a bounded
 live `bskyVA05v1` response on 12 November 2026. The checks found repeated release
 quantities, mixed UOM, and date exceptions. Historical demand cannot be inferred
-from snapshot record counts alone.
+from snapshot record counts alone. A provisional profile of the August-October
+SOI preparation workbooks summarized distinct order counts and `Release Qty`
+using the reporting UOM convention: finished `UNITS` use EA; fabric cuts are
+typically M. The figures have not been independently reconciled. The October
+correction rows are a September allocation, not new October intake, and remain
+separate from October count/quantity totals.
 
-**Next:** continue data cleansing and reconcile VA05 order counts, values,
-and quantities in verified UOM to the month-end intake report while developing
-and evaluating the forecasting approach.
+**Repeatable review:** [`soi_report_review.py`](../../scripts/soi_report_review.py)
+profiles a copied SOI worksheet CSV without requiring extra classification
+columns. It produces weekly/monthly counts, values and quantities by UOM, and
+lists rows needing review separately. The August-October source CSVs reproduce
+the provisional profiles; October has incomplete rows to review separately.
+See the [procedure](approach.md#repeatable-soi-csv-review). A separate
+[monthly comparison](#compare-a-copied-soi-worksheet-with-planning) checks
+weekly nonvoid VA05 GBP against a saved Planning extract. For the copied
+weeks 31-43 and `DEV-12`, the sum of absolute weekly differences was 2.06%
+of copied nonvoid VA05 GBP. This is not a confirmed error rate; the copies
+omit other sheets and the snapshots were taken at different times.
+
+**Next:** use the monthly check to follow up unexpected differences, and check
+earlier-year coverage and whether refreshes retain orders transitioning from
+open to closed. A corrected closed import and `DEV-12` recovered the week-40
+releases previously missing from `DEV-10` and `DEV-11`; see the
+[investigation](approach.md). The comparison does not independently validate
+order counts or `Release Qty`, nor reconcile Finance's published report.
 Project 2 will also need amendment/cancellation history and dated shipments.
 Saved quality reviews preserve observed local values, not verified historical
 intake or an approved training dataset.
 
 Development comparisons are not approved training datasets or issued forecasts.
+
+## Compare a copied SOI worksheet with Planning
+
+From `planning_app`, for example:
+
+```powershell
+.\venv\Scripts\python.exe -m scripts.soi_planning_comparison --input .\data\soi-2026-10.csv --db .\instance\planning_dev.db --extract-id 12 --output-dir .\data\soi-comparison-2026-10-dev-12
+```
+
+Choose the copied worksheet CSV, database and saved extract ID for the month
+being reviewed. Use a new output directory for each source and extract.
+Open `weekly-comparison.csv` for weekly nonvoid source and Planning GBP and
+**source minus Planning**; `source-exceptions.csv` lists excluded source rows.
+The same results can be rerun safely, but different existing outputs are not
+overwritten. SQLite is opened read-only.
+
+Review the exception file, unknown-void counts and Planning coverage before
+interpreting any difference. Source exception counts apply to the entire CSV,
+not necessarily the displayed week. Blank Planning amounts and differences
+mean unavailable or partial, not zero; an `incomplete_excluded_release` total
+excludes Planning exceptions. Only weeks with usable main source rows are
+shown. A worksheet may itself be incomplete, and its snapshot date is not
+established by this command: record when it was copied and compare that with
+the Planning capture timestamp. Hashes identify the files and saved extract.
+
+The comparison uses order-date financial weeks and raw nonvoid VA05 values;
+it does not apply Shop, allocation or manual adjustments or compare published
+Finance totals. Differences can reflect snapshot timing or other causes; this
+check does not identify their causes or reconcile individual releases. Amounts
+retain their available precision, so round to pennies only for presentation.
 
 ## Browser EDA workflow
 

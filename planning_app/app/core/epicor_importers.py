@@ -801,7 +801,7 @@ class SalesOrderClosedImporter(EpicorBaqImporter):
     Default date range: 1 Jan of current year → today.
     Override from the admin UI or CLI:
         flask epicor sync sales_closed \\
-          -p OrderDateFrom=01/01/2025 -p OrderDateTo=31/12/2025
+          -p OrderDateFrom=2025-01-01 -p OrderDateTo=2025-12-31
 
     Strategy: delete existing records whose order_num appears in the batch,
     then INSERT the fetched records.  Safe to re-run for the same range.
@@ -841,7 +841,7 @@ class SalesOrderClosedImporter(EpicorBaqImporter):
 
         First run (no previous successful batch): fetches 1 Jan of current year
         → today as an initial baseline.  To seed further back, call:
-            flask epicor sync sales_closed -p OrderDateFrom=01/01/2024
+            flask epicor sync sales_closed -p OrderDateFrom=2024-01-01
         """
         from datetime import date, timedelta
         from app.extensions import db
@@ -876,9 +876,29 @@ class SalesOrderClosedImporter(EpicorBaqImporter):
             from_d = rolling_from
 
         return {
-            "OrderDateFrom": from_d.strftime("%d/%m/%Y"),
-            "OrderDateTo":   today.strftime("%d/%m/%Y"),
+            "OrderDateFrom": from_d.isoformat(),
+            "OrderDateTo": today.isoformat(),
         }
+
+    def _fetch_records(self, merged_params: dict) -> list[dict]:
+        params = dict(merged_params)
+        for key in ("OrderDateFrom", "OrderDateTo"):
+            value = params.get(key)
+            if not isinstance(value, str):
+                raise ValueError(f"{key} must be a date in YYYY-MM-DD or DD/MM/YYYY format")
+            try:
+                parsed = date.fromisoformat(value)
+            except ValueError:
+                try:
+                    parsed = datetime.strptime(value, "%d/%m/%Y").date()
+                except ValueError as exc:
+                    raise ValueError(
+                        f"{key} must be a date in YYYY-MM-DD or DD/MM/YYYY format"
+                    ) from exc
+            params[key] = parsed.isoformat()
+        if params["OrderDateFrom"] > params["OrderDateTo"]:
+            raise ValueError("OrderDateFrom must not be after OrderDateTo")
+        return super()._fetch_records(params)
 
     def _sync_records(self, records: list[dict], batch: ImportBatch, now: datetime) -> None:
         from datetime import datetime as _dt

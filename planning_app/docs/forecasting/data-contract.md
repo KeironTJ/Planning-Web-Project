@@ -3,9 +3,12 @@
 ## Purpose
 
 Defines forecast measures, source mappings, record grain, and data quality
-requirements. This is a technical reference, not a record that a measure has
-been approved. Read status terms as follows:
+requirements. This technical reference records working measures and source
+statuses; a reporting convention does not establish historical completeness
+or model suitability. Read status terms as follows:
 
+- **Reporting convention** describes the measure used in current business
+  reporting; it does not by itself approve a forecasting target.
 - **Current implementation** describes application behaviour, not business
   approval or source validity.
 - **Proposed** or **candidate** describes a rule or feature that is not
@@ -20,7 +23,7 @@ The [project approach](approach.md) records analysis findings and planned work.
 | Project / measure | Definition | Horizon |
 | --- | --- | --- |
 | Project 1: incoming orders | Distinct new orders assigned to the SOI reporting period by Epicor order date | To be agreed to support output planning |
-| Project 1: intake value and volume | GBP release value and verified quantity from imported VA05, assigned to the SOI reporting period by Epicor order date | Same intake horizon |
+| Project 1: intake value and volume | GBP release value and `Release Qty` from imported VA05, assigned to the SOI reporting period by Epicor order date; finished `UNITS` use EA and fabric cuts are typically M | Same intake horizon |
 | Project 2: shipped output value | Value of goods actually shipped, assigned to actual shipment date | Next 12-16 weeks |
 | Project 2: shipped output volume | Verified quantity actually shipped, assigned to actual shipment date | Next 12-16 weeks |
 | Supporting: unit demand | Units due to ship, assigned to required ship-by date | Weekly planning view |
@@ -103,7 +106,7 @@ of historical membership.
 | Field family | Captured source and use | Model eligibility |
 | --- | --- | --- |
 | Order and receipt dates; financial calendar | Epicor order date assigns the reporting week. Receipt date supports timing comparisons. The verified financial calendar defines period boundaries. | Published calendar fields may be known in advance. Receipt and order activity may be used only from periods available at the forecast cutoff. |
-| GBP, quantity, UOM and void status | Stored VA05 release value, release quantity, inventory UOM and line-void flag. GBP uses the confirmed net rule. | Prior-period GBP is a candidate predictor. Quantity-derived features require a verified quantity basis and comparable UOM. Current void flags are not proof of status at past cutoffs. |
+| GBP, quantity, UOM and void status | Stored VA05 release value, `Release Qty`, reported UOM and line-void flag. GBP uses the confirmed net rule. Reporting uses `Release Qty`; finished `UNITS` use EA and fabric cuts are typically M. | Prior-period GBP is a candidate predictor. Keep quantity totals separate by UOM and review source exceptions. Current void flags are not proof of status at past cutoffs. |
 | Product model and size | `model`, `size_desc` and `prod_size` as captured from VA05. Size is profiled within model; the two size fields are evaluated separately. | Candidate historical mix features only. Check coverage, cardinality, definition and stability before use. |
 | Customer ID and Epicor group | Captured `customer_id` and `customer_group` reflect VA05 at capture, not historically effective assignments. New captures also retain customer names; older captures may lack IDs or names. | Descriptive review context; group is a candidate historical mix feature. Customer ID is not a model input in the current comparison. |
 
@@ -206,8 +209,10 @@ shipment date determines realised output value and volume.
 | `fulfilled_qty`, `hold_status` | Fulfilment and release context |
 | `created_at`, `source_modified_at`, `available_at` | Historical availability, where supplied |
 
-Each quantity requires a verified UOM. `OrderDtl_IUM` is inventory UOM and does
-not establish selling or release-quantity units.
+For Project 1 reporting, use `Release Qty`; finished `UNITS` are EA and fabric
+cuts are typically M. Keep totals separate by UOM and review exceptions.
+`OrderDtl_IUM` is inventory UOM and does not by itself establish the reporting
+UOM. Project 2 shipped-quantity field mappings remain separate.
 
 #### BAQ expression and join review
 
@@ -226,7 +231,7 @@ jobs. The live response differs on subassemblies, as recorded below.
 
 | Query finding | Consequence |
 | --- | --- |
-| `Calculated_SellingQty` returns `SellingReqQty` on main/no-assembly rows | Selling and release quantities are not established as equivalent |
+| `Calculated_SellingQty` returns `SellingReqQty` on main/no-assembly rows | Project 1 reporting uses `Release Qty`; do not substitute `Selling Qty` |
 | `Calculated_ShippedQty` adds `OurJobShippedQty` and `OurStockShippedQty` when job-shipped quantity is non-null, on main/no-assembly rows | Shipment is a separate measure |
 | Releases join `JobProd`, jobs, and assemblies | Full release quantity can repeat across jobs |
 | `PartWip` and customer/channel joins may multiply rows | BAQ rows are not guaranteed unique per release |
@@ -257,7 +262,7 @@ jobs. The live response differs on subassemblies, as recorded below.
 | COOIS key | Keeps the first job/assembly row | Discarded raw duplicates cannot be assessed locally |
 | COOIS filters | Production plan bounds are `0` to `9999999` | Historical inclusion still needs verification |
 | Sales-order retention | Open imports replace open rows and retained rows for returned open orders; closed imports replace orders returned in their batch | Reopened orders do not retain stale closed rows after a successful open import; retained history is mutable, not an as-of order book |
-| Closed import window | Starts at current-year January on first default run; later uses rolling overlap and capped open-order lookback; manual dates supported | Local coverage differs from available Epicor history |
+| Closed import window | Starts at current-year January on first default run; later uses rolling overlap and capped open-order lookback; manual dates supported. Dates are sent to Epicor in ISO format. | Local coverage differs from available Epicor history; batches run before the ISO date fix do not prove their intended ranges were loaded. |
 | Sales-order key | Order, line, release, assembly, and job | Multiple stored rows per release |
 | Sales-order mapping | Imports requested, need-by, original ship-by, release/selling/shipped quantities, and inventory UOM | Validate meanings and units before aggregation |
 | Parsing | Malformed dates/decimals become missing | Forecasting validation must report conversion failures |
@@ -398,8 +403,8 @@ cutoff. Current order-book rows do not establish prior open-order balances.
 
 | Area | Unresolved |
 | --- | --- |
-| Project 1 reference | Month-end report/export, historical coverage, orders open at close, cancellations, restatements, and reconciliation tolerances |
-| Quantity | Selling/release UOM and conversion, fulfilment field definitions, and mixed-model allocation |
+| Project 1 reference | Historical coverage, orders open at close, cancellations, restatements and reconciliation tolerances remain unresolved. The August-October worksheets are the selected working basis for source-derived counts and quantities, not an independent check. The copied-CSV review exposes status scenarios; the monthly comparison checks weekly nonvoid VA05 GBP against a saved extract, not Finance's published totals or individual releases. The October allocation correction is excluded from intake counts and quantities and kept separate for value review. Release-status eligibility for published reporting remains unresolved. |
+| Quantity | Source-to-report UOM mapping and exceptions, fulfilment field definitions, and mixed-model allocation |
 | Valuation | Selling-price versus cost basis, FX, VAT, discounts, charges, and returns |
 | Attribution and dates | Bill-to attribution, delivery and original-date meanings, calendar versus fiscal periods |
 | Project 2 sources | Dated amendment, cancellation and shipment data |

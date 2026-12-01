@@ -1,19 +1,21 @@
 """Network fetches must not hold the database's write lock."""
 
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 import sqlalchemy as sa
 
 from app import create_app
 from app.config import TestingConfig
-from app.core.epicor_importers import SalesOrderOpenImporter
+from app.core.epicor_importers import SalesOrderClosedImporter, SalesOrderOpenImporter
+from app.core.scheduler import _resolve_item_params
 from app.extensions import db
 from app.forecasting.data_quality import save_va05_extract
 from app.forecasting.models import ForecastDataRecord
 from app.sales.orders.models import ImportBatch, SalesOrder
 from app.transport.manifest_importer import TransportManifestImporter
 from app.transport.models import TransportManifest
+from tests.conftest import login
 from tests.test_transport_manifests import manifest_row
 
 
@@ -29,6 +31,79 @@ def open_sales_row(order_num, job_num, assembly_seq=0):
         "Calculated_ReleasePriceGBP": 100,
         "OrderDtl_VoidLine": False,
     }
+
+
+@pytest.mark.parametrize("start,end", [
+    ("2026-03-02", "2026-04-02"),
+    ("02/03/2026", "02/04/2026"),
+])
+def test_closed_sales_sends_unambiguous_dates(db_session, start, end):
+    client = Mock()
+    client.get_baq.return_value = []
+
+    SalesOrderClosedImporter(client).run(params={
+        "OrderDateFrom": start,
+        "OrderDateTo": end,
+    })
+
+    client.get_baq.assert_called_once_with(
+        "bskyVA05v1",
+        params={
+            "OpenOrders": "Closed",
+            "OrderDateFrom": "2026-03-02",
+            "OrderDateTo": "2026-04-02",
+        },
+        page_size=10000,
+    )
+
+
+def test_closed_sales_rejects_invalid_date_before_fetch(db_session):
+    client = Mock()
+
+    with pytest.raises(ValueError, match="OrderDateFrom"):
+        SalesOrderClosedImporter(client).run(params={"OrderDateFrom": "bad-date"})
+
+    client.get_baq.assert_not_called()
+    assert ImportBatch.query.filter_by(import_type="epicor_sales_closed").one().status == "failed"
+
+
+def test_closed_sales_rejects_reversed_dates_before_fetch(db_session):
+    client = Mock()
+
+    with pytest.raises(ValueError, match="OrderDateFrom must not be after OrderDateTo"):
+        SalesOrderClosedImporter(client).run(params={
+            "OrderDateFrom": "02/04/2026",
+            "OrderDateTo": "02/03/2026",
+        })
+
+    client.get_baq.assert_not_called()
+    assert ImportBatch.query.filter_by(import_type="epicor_sales_closed").one().status == "failed"
+
+
+@pytest.mark.parametrize("ajax", [False, True])
+def test_closed_sales_manual_controls_keep_iso_dates(client, admin_user, ajax):
+    login(client, "admin@test.com", "Admin!Pass1234")
+    dates = {"OrderDateFrom": "2026-03-02", "OrderDateTo": "2026-04-02"}
+    with patch("app.core.epicor_client.KineticClient.from_app"), \
+         patch.object(SalesOrderClosedImporter, "run",
+                      return_value=Mock(row_count=1, rows_inserted=1, notes="")) as run:
+        if ajax:
+            response = client.post("/admin/epicor-sync/run-one", json={
+                "baq_key": "sales_closed", "params": dates,
+            })
+        else:
+            response = client.post("/admin/epicor-sync/run", data={
+                "baq_key": "sales_closed", **dates,
+            })
+    assert response.status_code == (200 if ajax else 302)
+    assert run.call_args.kwargs["params"] == dates
+
+
+def test_closed_sales_schedule_keeps_iso_dates():
+    dates = {"OrderDateFrom": "2026-03-02", "OrderDateTo": "2026-04-02"}
+    item = Mock(importer_key="sales_closed", resolved_params=Mock(return_value=dates))
+
+    assert _resolve_item_params(item) == dates
 
 
 def test_open_sales_sync_reconciles_reopened_orders_without_changing_extracts(

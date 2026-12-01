@@ -69,13 +69,9 @@ def handle_epicor_sync_run():
 
     extra_params: dict = {}
     if baq_key == "sales_closed":
-        from datetime import date as _date
-        def _fmt(iso):
-            try: return _date.fromisoformat(iso).strftime("%d/%m/%Y")
-            except (ValueError, TypeError): return iso
         extra_params = {
-            "OrderDateFrom": _fmt(request.form.get("OrderDateFrom", "")),
-            "OrderDateTo":   _fmt(request.form.get("OrderDateTo", "")),
+            "OrderDateFrom": request.form.get("OrderDateFrom", ""),
+            "OrderDateTo": request.form.get("OrderDateTo", ""),
         }
     elif baq_key == "production_output":
         extra_params = {
@@ -136,15 +132,6 @@ def handle_epicor_sync_run_one():
             params = manifest_date_params(data.get("params", {}) if data.get("params") is not None else {})
         except ValueError as exc:
             return jsonify({"status": "error", "message": str(exc)}), 400
-
-    # Convert sales_closed date params from ISO to UK format
-    if baq_key == "sales_closed":
-        from datetime import date as _date
-        def _to_uk(iso):
-            try: return _date.fromisoformat(iso).strftime("%d/%m/%Y")
-            except (ValueError, TypeError): return iso
-        if "OrderDateFrom" in params: params["OrderDateFrom"] = _to_uk(params["OrderDateFrom"])
-        if "OrderDateTo"   in params: params["OrderDateTo"]   = _to_uk(params["OrderDateTo"])
 
     try:
         import time

@@ -198,6 +198,201 @@ That is why published SOI is a cross-check rather than the forecast source:
 it includes Shop and manual adjustments that a refreshed VA05 extract does
 not reproduce.
 
+On 1 December, a separate one-off comparison used the 19 November `DEV-7`
+Planning extract and the Week 45 report's `Intake Report Data` for weeks
+31-43. Published GBP differed from Planning's net GBP by more than £1 in
+all 13 weeks; week 34 also has an excluded-release exception in `DEV-7`.
+This is not the 12-of-13 comparison above: that compared Finance's own
+preparation pivots plus Shop with the published report.
+
+The local comparison records published GBP, Shop, Planning's net and void GBP,
+the month-end VA05 main-row total, and exception values by their reported
+week. In week 40, it shows the known September correction separately and
+highlights the effect of Planning's void exclusion. Neither the correction
+nor the Shop subtotal alone establishes the cause of the remaining difference;
+their treatment and any overlap with other reporting adjustments need checking.
+The sources were captured at different times. This comparison was calculated
+once and saved locally as `soi-finance-comparison-dev-7-weeks-31-43.csv`;
+it is not yet a repeatable automated Finance reconciliation.
+
+After questioning the choice of the older `DEV-7` capture, the comparison was
+repeated with `DEV-10` and its adjusted derivative `DEV-11`, both based on the
+26 November capture. Their week 40 net totals agree, but are lower than
+`DEV-9` from 25 November. A release-key check found nonvoid week-40
+releases present in `DEV-9` and the October worksheet CSV but absent
+throughout `DEV-10` and `DEV-11`. These releases were also absent from the
+local sales-order table at the time. This identified a coverage difference,
+not why the records disappeared. It was not explained by the `DEV-10` to
+`DEV-11` adjustments.
+
+The main observations in `DEV-9` have import timestamps matching the 19
+November open-order batch to within a second; they are marked open in the
+October source CSV. The available audit shows a successful open-order refresh
+on 26 November between the captures, with no successful closed-order import
+in that interval. That refresh replaces existing open rows with the new open
+response. This supports
+investigating an open-to-closed import timing gap or an omitted source
+response; neither explanation is established without an Epicor check.
+
+For a like-for-like starting point, the local
+`soi-va05-vs-dev11-weeks-31-43.csv` compares the copied SOI VA05 main-row
+nonvoid GBP directly with the DEV-11 nonvoid GBP, without adding Finance's
+Shop or published adjustments. The October rows without complete intake
+fields remain separate. This weekly comparison is also a one-off calculation.
+
+A subsequent release-key check covered all 13 weeks. It found nonvoid
+source releases absent from `DEV-11`, including orders absent entirely;
+most of the missing release keys were present in `DEV-9`. This does not
+establish why they were absent. A local release list and weekly breakdown
+retain the detail. Incomplete October source rows were not counted as missing
+intake releases.
+
+On 1 December, a closed-order import requested 1 January to 1 December 2026
+but returned only rows dated 5-12 January. Read-only BAQ checks showed
+that ambiguous slash dates were interpreted month-first: `02/03/2026` to
+`02/04/2026` returned 3-4 February, while ISO dates returned the intended
+2 March-2 April range. The closed importer now sends ISO dates, including for
+scheduled and manually entered ranges. Previous successful batches do not
+prove that their intended date ranges were loaded. A read-only fetch for the
+intended 2026 range returned substantially more rows, including release keys
+absent from `DEV-11`; it did not change Planning data. A corrected import and
+new capture were then used to check recovery.
+
+After the corrected closed import, `DEV-12` was captured on 1 December. Its
+47 completed weekly totals matched independent SQL. Most source release
+keys previously absent from `DEV-11` appear in `DEV-12`, some now void.
+Other keys remain absent, although their orders appear with other releases.
+The week-40 nonvoid VA05 difference between the source CSV and Planning
+fell substantially.
+
+The direct comparison is not yet a reconciliation. In weeks 34 and 37,
+`DEV-12` includes nonvoid releases whose keys are not in the copied SOI files.
+The copies do not include every workbook sheet. Checking other sheets found
+two groups reported in later weeks; their values matched Planning when checked
+at the appropriate order or release grain. Some releases are now void. The
+review identified these as reporting adjustments. For Planning intake, retain
+the Epicor order-date basis rather than automatically applying the adjustments.
+This does not establish the reason for every remaining difference. Local
+comparison and release-detail CSVs retain the findings.
+
+Other differences in the copied nonvoid VA05 rows for weeks 31-43 include
+releases now void in `DEV-12`, absent release keys, additional nonvoid
+Planning releases and changes to matched values or quantities. These may
+include further workbook adjustments or changes between snapshots and are
+not automatically importer errors. A local release-level breakdown
+reconstructs the weekly differences for investigation.
+
+For weeks 31-43, the sum of absolute weekly GBP differences divided by the
+published SOI total is 5.97% for `DEV-12`, compared with 12.36% for `DEV-11`.
+Against the copied nonvoid VA05 rows, the equivalent figures are 2.06% and
+8.62%. These are reconciliation differences, not confirmed error rates:
+published SOI includes Shop and reporting adjustments, and the copied VA05
+comparison excludes the incomplete October rows and omits other workbook
+sheets.
+
+The user considered the copied-VA05 difference potentially manageable and
+questioned the effect of snapshot differences. As a sensitivity only,
+omitting the two known timing groups from `DEV-12` reduces the measure to
+0.83% against the unchanged copied-source total. This is not a revised
+reconciliation or a decision to omit those releases from Planning intake: it
+illustrates the impact of the known incomplete comparison. The void-status
+and value changes show differences between observations, but their individual
+causes and the remaining absent or additional keys have not all been established.
+
+An `observed` weekly status and SQL agreement verify the calculation over the
+saved capture, not source completeness. `DEV-12` is a reasonable provisional
+basis for exploratory weekly GBP work, not evidence that earlier years are
+complete or that its values reproduce historical as-of snapshots. Check
+earlier-year coverage before relying on it for multi-year modelling, and check
+open-to-closed retention before relying on ongoing refreshes.
+
+### Provisional month-end count and quantity profile
+
+The `VA05 Full Mth @ EOM` sheets in the August, September and October 2026
+SOI preparation workbooks were profiled. For each month the profile kept
+main/no-assembly rows (`AsmSeq` blank or 0) with a valid order date, counted
+distinct order numbers and complete order-line-release keys, and summed
+`Release Qty` separately by source UOM. Detailed results remain local.
+
+The reporting quantity is `Release Qty`. Finished `UNITS` are reported in EA;
+fabric cuts are typically M. Keep these units separate. `Selling Qty` matched
+`Release Qty` on the date-valid main rows, but it is not the selected reporting
+measure.
+
+In the October sheet, additional rows have an order number and GBP/week
+labels but no order date, line, release, UOM, or quantity. They are a September
+allocation correction, not new October intake. Exclude them from October order
+counts and quantity totals; retain them separately when reviewing the reported
+value allocation.
+
+All date-valid main rows in the three profiles have `Void=0`; both `Released=0`
+and `Released=1` occur. The profile did not filter on `Released`. This describes
+the observed rows, not a decision about release-status eligibility. The
+allocation-correction rows have no void or release status.
+
+The October WIP workbook is the intended report for that month; its `VA05 Full
+Mth @ EOM` sheet supplies the October rows. The August and September SOI
+preparation files were also selected as the working source basis for their
+months. These are source-derived measures, not an independent check against
+separate count or quantity totals. The published intake report provides no
+such comparator. Release/void inclusion and an independent count/quantity
+validation remain unresolved.
+
+### Repeatable SOI CSV review
+
+Copy the entire `VA05 Full Mth @ EOM` worksheet, including its original
+headers, to a local CSV. No extra columns or row classification are required.
+The [review script](../../scripts/soi_report_review.py) selects the order,
+release, date, week, month, status, UOM, `Release Qty` and GBP fields it needs;
+the remaining columns stay in the local source file. CSV may be UTF-8 or
+Windows-1252. Dates can be `DD/MM/YYYY`, ISO `YYYY-MM-DD`, or whole Excel
+serials using the **1900** date system. Serial zero is not a date. Status
+flags accept `0`/`1`, `FALSE`/`TRUE` (case insensitive), or blank.
+
+From `planning_app`, for example:
+
+```powershell
+python -m scripts.soi_report_review --input .\data\soi-2026-08.csv --output-dir .\data\soi-review-2026-08-full
+```
+
+The script uses the order date to calculate the SOI period and checks it against
+the source week/month labels. Blank or zero `AsmSeq` is treated as main; other
+non-negative integer sequences are counted as subassemblies, not intake.
+Duplicate main release keys are excluded in full rather than counted twice.
+Rows that cannot be assigned or interpreted appear in `exceptions.csv` with
+their source line, labels and GBP value; their meaning is not guessed. Review
+exceptions before relying on totals. In particular, the known October
+allocation correction should be checked there and kept separate from intake.
+
+`profile.csv` contains weekly and monthly counts, VA05 values and status
+breakdowns. `quantity-by-uom.csv` keeps source UOMs separate. Both `Void`
+scenarios and `Released` status counts are retained; the utility does not
+decide eligibility. Order counts by void status can overlap when an order has
+releases in more than one status. A monthly row covers only the weeks present
+in the CSV, not necessarily a complete month.
+
+The raw-source review does **not** automatically reconcile to the published
+Finance report or include Shop, manual adjustments or exception values in
+VA05 totals. Comparison fields are blank, not zero. To reconcile, obtain the
+published weekly totals and separately account for adjustments and exceptions;
+investigate the remaining differences. The earlier normalized format remains
+available with `--normalized`, using its
+[template](soi-review-input-template.csv), but is not needed to review a
+copied worksheet.
+
+The full August CSV reproduces the provisional August profile; the September
+and October CSVs also reproduce their profiles, with the
+incomplete October rows reported as exceptions. This verifies repetition
+against copied source data, not independent validation. Source CSVs and outputs
+stay local. The script refuses to overwrite different existing outputs: use a
+new output directory when the input changes.
+
+The [monthly comparison command](README.md#compare-a-copied-soi-worksheet-with-planning)
+now repeats the direct weekly nonvoid VA05 comparison against a selected saved
+Planning extract, including independent SQL verification and source exceptions.
+It reproduced the earlier weekly comparison for weeks 31-43. It does not
+automatically reconcile published Finance totals or individual releases.
+
 ### Review feedback
 
 On 18 November 2026, review of the VA05 findings highlighted that the number of
