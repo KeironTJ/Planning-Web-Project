@@ -108,7 +108,7 @@ of historical membership.
 | Order and receipt dates; financial calendar | Epicor order date assigns the reporting week. Receipt date supports timing comparisons. The verified financial calendar defines period boundaries. | Published calendar fields may be known in advance. Receipt and order activity may be used only from periods available at the forecast cutoff. |
 | GBP, quantity, UOM and void status | Stored VA05 release value, `Release Qty`, reported UOM and line-void flag. GBP uses the confirmed net rule. Reporting uses `Release Qty`; finished `UNITS` use EA and fabric cuts are typically M. | Prior-period GBP is a candidate predictor. Keep quantity totals separate by UOM and review source exceptions. Current void flags are not proof of status at past cutoffs. |
 | Product model and size | `model`, `size_desc` and `prod_size` as captured from VA05. Size is profiled within model; the two size fields are evaluated separately. | Candidate historical mix features only. Check coverage, cardinality, definition and stability before use. |
-| Customer ID and Epicor group | Captured `customer_id` and `customer_group` reflect VA05 at capture, not historically effective assignments. New captures also retain customer names; older captures may lack IDs or names. | Descriptive review context; group is a candidate historical mix feature. Customer ID is not a model input in the current comparison. |
+| Customer ID and Epicor group | Captured `customer_id` and `customer_group` reflect VA05 at capture, not historically effective assignments. New captures also retain customer names; older captures may lack IDs or names. | Descriptive review context; group is a candidate historical mix feature. The optional segmented rolling experiment uses captured IDs to define reconciled customer target series, not as a future-mix feature. The original company-wide comparison remains unchanged. |
 
 The capture field list is authoritative. Older extracts without a dimension
 cannot be profiled for it and are not backfilled from live data. For display only,
@@ -409,6 +409,114 @@ cutoff. Current order-book rows do not establish prior open-order balances.
 | Attribution and dates | Bill-to attribution, delivery and original-date meanings, calendar versus fiscal periods |
 | Project 2 sources | Dated amendment, cancellation and shipment data |
 | Governance | Forecast dataset storage and retention |
+
+### Seasonal and shutdown experiment inputs
+
+The tuning experiments test sine/cosine position in the financial
+year as a separate boosting feature set, with the cycle length taken from the
+financial calendar. These calendar values are known before the target week.
+Their inclusion is experimental, not confirmation of annual seasonality.
+
+The shared business-event calendar stores inclusive date ranges, type
+(shutdown or promotion), name, scope (company, customer, Planning group or
+Epicor group), optional user-entered known-from date, entry/retirement
+timestamps and user IDs, plus a link to the replaced version where applicable.
+Current local orders supply customer and Epicor-group choices; Planning
+groups are separate. Membership is not reconstructed historically. Existing
+event versions are retired rather than overwritten.
+
+New tuning runs snapshot the active calendar and selected event types at
+request time. An optional seasonal boosting variant uses weekly overlapping
+event counts and summed event-days separately by type and scope. Each enabled
+type needs an event overlapping usable training rows before parameter
+selection in every rolling evaluation fold (pre-July 2026 for the legacy
+fixed experiment). These
+signals do not fill missing intake, establish zeroes, or quantify the affected
+share of demand. They are hindsight-informed: the snapshot may contain
+events entered or revised after past targets or the extract capture. The
+optional known-from field is not verified evidence of availability at cutoff.
+An empty or incomplete calendar means no event was recorded, not that none
+occurred. Legacy per-run shutdown flags remain annotations only.
+
+### Customer-change review inputs
+
+Customer reviews use two disjoint sets of captured customer IDs and
+user-supplied effective dates, never inferred historical Planning memberships.
+Customer attribution follows the same main-observation rule as weekly GBP;
+missing/conflicting IDs are retained as unattributed value. History mix is
+keyed by actual week-start date to avoid combining equal financial-week
+numbers across years. All contributions reconcile to observed company GBP.
+Period means exclude flagged, missing, partial and change-boundary weeks.
+Recorded zero customer contributions do not independently establish complete
+customer coverage. User-entered dates and notes do not prove causal effects
+or availability at past cutoffs.
+
+Shutdown-coverage diagnostics use the selected run's immutable event snapshot,
+scored target dates and exclusions. Raw source-row counts use captured order
+dates and include assemblies/voids; these are not distinct release counts or
+an independent completeness check. No rows is distinct from a confirmed zero.
+This review does not modify source observations, model settings or saved runs.
+
+### Configurable rolling evaluation
+
+`rolling-v1` runs persist normalized training/tuning/evaluation dates,
+window mode and length, horizon, retraining interval, model feature sets,
+parameter lists, selection metric and fit budget alongside the event snapshot.
+Calendar-year evaluation folds select parameters using only earlier forecast
+blocks whose full configured horizon finishes before the fold starts.
+Each fit uses earlier actuals; recursive leads never consume future actuals.
+Earlier evaluation observations can become training/tuning data in later
+folds. These are development results, not historical as-of or final holdout
+evidence.
+
+All successful comparisons share eligible origin-target pairs, including
+the same-financial-week-last-year baseline's availability requirement within
+the training window. No substitute is made for absent week 53. Saved rows
+include origin, target, lead, actual, prediction, variant and recorded-shutdown
+overlap. Metrics distinguish pair count from unique weeks when horizons
+overlap; groups use target calendar year, lead and any-scope shutdown overlap.
+No shutdown recorded does not prove normal trading. Undefined WAPE is null,
+not zero. Candidate failures cannot earn partial scores; an evaluation variant
+failing in any fold is omitted across all folds and its error retained.
+
+### Optional customer target series
+
+Rolling settings optionally retain `segmentation_model`, defaulting to off
+when absent. It must be an event-free boosting model also selected as a
+company comparator. Captured `customer_id` is required; mutable operational
+rows, names and current Planning memberships cannot backfill this input.
+
+Top-five IDs are selected once using positive summed net GBP from usable
+company training weeks before the first scheduled tuning origin, applying
+the initial expanding/fixed training boundary. Ties use lexical ID order;
+fewer than five positive-total customers causes a preflight error. Selection
+does not consume any tuning or evaluation outcomes. Saved ranking metadata
+includes the boundary, usable week count, ID totals, share of company net GBP
+when positive, and unattributed net GBP. Net shares are descriptive, may lie
+outside 0-100% when other contributions are negative, and are not unit shares.
+
+Every date's five customer contributions plus remainder reconcile exactly to
+the company target. The remainder includes every unselected/new ID and
+missing/conflicting customer attribution. Contributions are zero only when
+the company week has an observed actual, not a completeness certification;
+entirely unobserved weeks stay null. Partial/flagged eligibility is inherited.
+Customer and company captured aggregates must match before fitting.
+
+Each stream uses the same candidate grid, with its own MAE-selected settings
+before each evaluation year. MAE remains defined for all-zero actuals; WAPE
+stays null there. Histories and recursive leads obey the company cutoff rules.
+All methods share the exact company-eligible origin-target pairs, including
+the seasonal baseline requirement. Summed actuals must equal company actuals;
+metrics pool summed prediction errors rather than customer percentages.
+Additive baseline sums must reproduce their company forecasts within
+GBP 0.000001. Baselines alone cannot improve the aggregate by segmentation.
+
+Results retain frozen IDs, stream predictions/scores, candidate scores,
+yearly settings, baseline reconciliation and future components alongside
+the aggregate comparison and attribution-source hash. Six-stream candidate,
+evaluation and future fits are included in preflight's budget. A failed
+component never produces a partial aggregate score or future sum. No
+customer-event scope, transfer/exit date or verified-zero label is inferred.
 
 ## Current implementation
 

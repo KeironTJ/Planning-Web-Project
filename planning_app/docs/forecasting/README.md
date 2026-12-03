@@ -271,6 +271,249 @@ is no automatic retry. After six hours, starting another run marks the old
 active run failed. Reload the page to check status. This is development
 evidence from one capture, not a held-out evaluation or production forecast.
 
+### Customer changes and shutdown coverage
+
+Open **Customer changes and coverage** from Tune models or the intake analysis
+navigation. Select two disjoint sets of captured customer IDs, labels, review
+dates and two user-supplied effective change dates. This is a descriptive
+investigation of possible demand-level changes, not customer/group forecasting
+or an automatic adjustment to training data.
+
+The review shows weekly net GBP contributions from the two sets, remaining
+assigned customers, unattributed releases and the company total. Contributions
+reuse the release-level main-observation and void rules and reconcile to the
+company total. Current Planning membership is not applied historically.
+Before/between/after summaries use complete, observed, unflagged weeks wholly
+inside each period. Weeks spanning change dates are excluded. Differences in
+season, price, coverage and product mix remain confounders; these GBP changes
+are not quantity changes or causal estimates.
+
+A zero contribution means no included value was attributed to that set in an
+observed company week, not independently verified zero customer demand.
+Unobserved company weeks remain unavailable. The shutdown panel uses a
+selected completed rolling run's event snapshot and saved exclusions across
+its full evaluation period, independently of the customer-review date range.
+It distinguishes raw source-row counts, observed releases, weekly actual
+availability and scoring eligibility. A missing actual can also invalidate
+later origins needing four consecutive lags.
+
+Bookmark the resulting URL to reopen the selections, or use **Save as extract
+note** to preserve user-supplied context and an evidence link in the application
+database (`manage_planning` required). Customer-specific commercial context
+belongs in approved local records, not public repository examples.
+
+No source rows does not prove a genuinely zero-intake week. Confirm query
+coverage and an independent count/value report before any deliberate zero
+labelling. Bank holidays may affect order entry but do not establish coverage;
+confirm the relevant calendar before testing holiday/working-day features.
+This review applies neither zero filling nor bank-holiday adjustments.
+
+### Configurable rolling tuning
+
+From **Compare models**, select a saved extract and open **Tune models**.
+New runs use a configurable rolling evaluation, not the original fixed
+December experiment. Starting a run requires `manage_planning`; it remains
+disabled in production and shares the one-experiment lock.
+
+Controls include earliest training date, first tuning origin, evaluation
+start/end, expanding or fixed-length training history, forecast horizon and
+retraining interval (both 1-13 weeks), models/features, WAPE or MAE selection,
+parameter candidate lists and a maximum fit budget. The default uses 2021
+onwards for training, 2023 onwards for tuning origins, and 2024 through the
+extract's latest completed week for evaluation, with four-week forecasts
+and retraining every four weeks. Dates remain editable for other extracts.
+
+For each evaluation **calendar year**, select parameters on earlier rolling
+forecast blocks that finish strictly before that year's evaluation begins.
+Then fit at each evaluation origin on actuals strictly before that origin.
+Later leads in a block use predictions, not future actuals. Training can
+incorporate earlier evaluation actuals at later origins; subsequent years'
+parameter selection can also use those earlier years. This is a retrospective
+development exercise, not an untouched final holdout. Early years provide
+training history rather than in-sample performance claims.
+
+Parameter search is editable JSON under **Parameter search (advanced)**.
+Lists form a Cartesian grid, limited to 32 combinations per model, with the
+first combination serving as that run's configured default comparator.
+Boosting feature variants share the grid and fixed random seed 42. The
+user's fit budget is capped at 10,000 fits and is checked conservatively
+before queuing; ARIMA and larger grids can still be slow. The interface
+preserves submitted controls and reports invalid dates, unsupported event
+features or excessive work without creating a failed background run.
+
+Previous week, recursive four-week mean and **same financial week last year**
+are evaluated on the same origin-target pairs as every successful model.
+The seasonal baseline requires a usable prior actual inside the configured
+history window; missing week 53 is not substituted with week 52. This common
+eligibility can remove additional targets and the exclusions are listed.
+Missing or flagged actuals are excluded, never filled with zero. Models still
+need at least 20 usable four-lag training rows and four consecutive prior lags.
+
+Results show WAPE, MAE and signed mean bias overall, by target calendar year,
+recorded-shutdown overlap versus no shutdown recorded, and forecast lead.
+Shutdown breakdowns use all scopes in the saved calendar, even if event
+features are off; an overlap is not necessarily a company-wide closure.
+No shutdown recorded is not confirmed ordinary trading. Counts show both
+origin-target pairs and unique target weeks: horizons longer than the
+retraining interval count multiple forecasts of a target, while shorter
+horizons intentionally leave gaps. Scores pool errors, not averages of yearly
+WAPE percentages. Undefined zero-denominator WAPE and empty groups display
+as unavailable.
+
+Candidate fit failures are shown and cannot win on partial tuning results.
+If a model/variant fails evaluation in any year, it is excluded from all
+aggregate comparison scores rather than scored on a smaller favourable set.
+Next development forecasts use the latest fold's selected settings, refitted
+on history before the first week after the extract's last completed week.
+Settings, candidate scores, origin-target predictions, exclusions, events,
+source hashes and package versions are saved with the run; fitted models
+are not. Existing runs retain their original format and results.
+
+To test shutdowns, select both **Gradient boosting + seasonal cycle** and
+**Gradient boosting + business events**, then enable recorded shutdowns.
+Review the shutdown and year/lead breakdowns as well as overall WAPE.
+Each selected event type needs historical training examples before selection
+in every evaluation fold. A future promotion alone cannot establish its
+effect; add verified historical examples or explicitly leave promotions off.
+Some early tuning origins may still have no event training examples; this is
+reported rather than represented as a learned event response.
+
+### Top-five customer forecasting comparison
+
+The optional **Top five customers plus remaining business** control tests
+separate customer forecasts summed back to company net GBP. It is off by
+default; old saved runs remain unchanged. This is not a quantity forecast or
+an automatic application of customer transfer/exit dates.
+
+For a first bounded comparison:
+
+1. Keep the existing training, tuning, evaluation, horizon and cadence settings.
+2. Select only **Gradient boosting + seasonal cycle** as the company model.
+3. Choose that same method in the customer comparison dropdown.
+4. Start with boosting candidates `n_estimators: [30, 100]`,
+   `learning_rate: [0.05]`, `max_depth: [2]`, `min_samples_leaf: [3]`.
+   Keep the JSON lists; the fixed random seed is added automatically.
+5. Use a sufficient fit budget (for example 4,000 with the default dates and
+   four-week cadence); the preflight reports the exact conservative bound.
+   Compare **Top five + remainder (sum)** with the tuned company model and
+   seasonal baseline overall, by year and lead, not just its best period.
+
+Captured customer IDs are ranked by summed recorded net GBP in complete,
+observed, unflagged training weeks strictly before the first scheduled tuning
+origin, respecting the initial fixed-window boundary if enabled. Exactly five
+positive-total customers are required; ties use ID order. Their identities
+are frozen for all tuning, evaluation and future forecasts. This stricter
+boundary prevents selecting identities with later tuning outcomes as well
+as later evaluation outcomes. They may not be today's top five. The saved
+ranking period, IDs, values and net-GBP share let the user check concentration
+rather than assuming an EDA percentage applies to this measure and period.
+
+Each selected customer is one stream. All other customers, new entrants and
+missing/conflicting customer attribution stay in a sixth **remainder** stream.
+Date-keyed contributions reuse the same main-release/void aggregation and
+reconcile exactly to company actuals. An absent contribution is represented as zero
+only in an observed company week; this does not independently verify customer
+coverage. Missing company weeks remain missing and flagged weeks remain
+ineligible. Current Planning groups and target-week mix are not model inputs.
+
+Every stream uses the same boosting candidate grid and independently selects
+parameters on earlier forecast blocks before each evaluation year. Selection
+uses MAE, which is defined even for zero-intake periods; on identical
+nonzero-denominator actuals it orders candidates the same way as WAPE.
+Comparison targets and recursive leads are identical to the company methods.
+Customer-event effects are not applied to these event-free models. Six-stream
+candidate, evaluation and final fits count against the budget.
+
+Results retain per-stream baseline and learned scores/predictions, candidate
+scores, selected parameters and next-forecast components. Company metrics use
+the sum of predictions, never an average of customer WAPEs. Summed
+previous-week, recursive four-week mean and seasonal-naive baselines must
+match their company equivalents within GBP 0.000001; these linear methods
+cannot demonstrate an aggregate segmentation gain. The separate nonlinear
+boosting sum is the architectural comparison. If a stream's evaluation fit
+fails, its learned comparison and the sum are omitted across every year and
+the error is shown, never scored from incomplete components. A failed future
+component similarly prevents a summed future forecast.
+
+### December 2026 tuning experiment
+
+The original fixed experiment, retained for older saved runs, was scoped to
+an extract captured on 1 December 2026, such as `DEV-12`. Its historical design
+and results must not be reinterpreted as the new rolling evaluation.
+
+The existing comparison uses expanding one-week-ahead evaluation, not a fixed
+percentage split. The tuning experiment selects settings on rolling targets
+from January 2025 through June 2026, then compares them with the default
+settings, previous week and the four-week average on July-November 2026.
+Each target uses only earlier weeks, with at least 20 four-lag training rows.
+Later targets can use earlier actuals from the same period. These dates were
+already inspected in development: the latter period is reserved from this
+parameter selection, but is not an untouched final holdout. Missing, partial
+and quality-flagged weeks are not filled; targets and four-lag windows that
+touch them are excluded. Retrospective IQR outliers are not removed.
+
+The fixed, bounded search tests linear regression with and without an
+intercept; ARIMA(1,1,0), (0,1,1) and (1,1,1); and several tree, depth, leaf
+and learning-rate settings for each gradient-boosting feature set. In addition
+to raw financial-week number, a separate seasonal variant uses sine and cosine
+of position in the financial year, accounting for 52- and 53-week years. This
+allows year-end and year-start to be close in feature space; it does not prove
+that a seasonal effect exists or guarantee improved accuracy.
+Candidates that fail a fit are shown as failures and cannot win on a partial
+score. Validation selection uses WAPE; the reserved comparison also shows
+MAE and bias. The run saves settings, scores, extract identity, package
+versions and source hashes; it does not save a fitted model.
+
+For December, each selected model is fitted once using the completed history
+available at capture. It forecasts the week starting 30 November and then
+recursively forecasts the four December-starting weeks; later lag inputs are
+model predictions, not future actuals. The first week was already partial at
+capture but its partial actual is not used. These are whole financial weeks,
+including days outside December, not a calendar-month total. The one-week
+comparison does not measure recursive multi-week accuracy. Historical event
+coverage remains unverified, and the forecasts
+are development examples—not issued forecasts or planning recommendations.
+
+Later versions of that fixed experiment also compare lag-only, raw-week and cyclical-seasonal
+boosting against recursive baselines over five weeks around each December in
+2022-2025. All methods are scored on the same available actuals; missing or
+flagged targets and insufficient-history years are listed explicitly. This
+is a retrospective feature comparison, not tuned historical holdout evidence.
+
+### Shared business-event calendar
+
+Open **Business events** from Tune models to record shutdowns and promotions
+with inclusive dates and a company-wide, customer, Planning group or Epicor
+group scope. Scope choices come from current local sales orders and Planning
+groups, not historical group membership. Edits replace an event with a new
+version; retired versions remain visible. Record an evidenced known-from date
+where available; entry timestamps and user-entered known-from dates do not
+prove that a past forecast had that information.
+
+Select shutdown and/or promotion features when starting a tuning run. The
+active event calendar and selections are snapshotted when queued, so later
+edits do not change the run. The old December experiment required an event
+overlapping a usable pre-July 2026 training row; new rolling runs check event
+training coverage before each evaluation fold's selection. The additional
+company-wide boosting variant uses the same lags and seasonal cycle as the
+event-free seasonal model, plus counts and total overlapping event-days by
+event type and scope. Overlapping events can contribute multiple event-days;
+these signals are not estimates of affected demand or evidence of causality.
+Default settings and separately tuned settings are compared on the same
+eligible target weeks. The older fixed year-end comparison remains event-free;
+new rolling evaluation includes selected event models across the configured
+years and horizon.
+
+This is a hindsight-informed exploratory test: the snapshot may include
+events entered or revised after historical targets and after the extract date,
+even if a known-from date is supplied. No event recorded does not prove no
+event occurred. Forecast weeks list overlapping recorded events; an event
+does not force a zero or other automatic adjustment. Older run-level shutdown
+annotations and predictions remain unchanged. These scoped event indicators
+do not themselves create customer/group forecasts. The separate optional
+[customer forecasting comparison](#top-five-customer-forecasting-comparison)
+is event-free; historical Planning-group forecasts remain unimplemented.
+
 ## Reproduce the weekly GBP review
 
 From `planning_app`, with the project's Python environment active:
@@ -665,7 +908,7 @@ automatically.
 - [Project approach](approach.md): lifecycle, evaluation, and AI Level 7 report
   evidence.
 - [L7 evidence index](l7-evidence-map.md): pointers to project artifacts
-  relevant to Method 1 KSBs; not an assessment or personal reflection.
+  relevant to Method 1 KSBs.
 - [Data contract](data-contract.md): definitions, source mappings, findings, and
   outstanding data decisions.
 

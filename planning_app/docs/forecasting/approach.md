@@ -144,7 +144,7 @@ This is a project working record, not the final AI Level 7 report. For each
 completed check, retain the question, source and version, method, result,
 decision, and limitation. Planned stages are not evidence that work is
 complete. The [L7 evidence index](l7-evidence-map.md) locates project
-artifacts; it does not assess personal contribution or criterion attainment.
+artifacts and links them to the relevant assessment criteria.
 
 Keep review evidence from both environments. Development notes show why
 checks or workflows changed; production notes show what happened after
@@ -168,9 +168,7 @@ and why refreshed operational tables cannot reconstruct an earlier order book.
 The [data contract](data-contract.md#local-data-checks) holds the supporting
 findings rather than duplicating them here.
 
-Use approved aggregates or anonymised examples. Personal reflection and
-statements about individual contribution must come from the apprentice's own
-account; technical records do not establish them.
+Use approved aggregates or anonymised examples in shared documentation.
 
 ### Why Project 1 uses Epicor order date
 
@@ -584,3 +582,143 @@ Treat the inspected 2026 weeks as development data. Use prospective forecasts
 for an untouched check before recommending a default in AI Tools. No further
 extract is needed for the development comparison; this does not establish
 historical as-of accuracy or annual seasonality.
+
+### Seasonal forecasts and known shutdowns
+
+The initial recursive December forecasts prompted a challenge: the forecasts
+looked too flat, and known shutdowns should be visible before the forecast
+period. Non-seasonal ARIMA and recursive lag models can converge towards a
+stable level; changing hyperparameters alone does not provide missing calendar
+information. Flatness is not itself proof of a modelling error.
+
+The tuning experiment now tests cyclical financial-year features separately
+from raw financial-week number and lag-only boosting. A fixed-default recursive
+comparison around past Decembers checks those feature sets on common available
+targets, rather than relying only on July-November one-week scores. Unavailable
+year-end actuals remain missing, not presumed shutdown zeroes.
+
+The user requested general planned shutdowns and customer promotions rather
+than a Christmas-only assumption. A shared, versioned business-event calendar
+supports company-wide, customer, Planning-group and Epicor-group scopes.
+Optional experimental event signals are tested alongside the event-free
+seasonal company-wide model, rather than automatically reducing forecasts.
+Counts and overlapping days are distinct by type and scope; they do not
+assign a measured customer impact. Current group membership is not treated as
+historical membership. The user confirmed that order entry stops or reduces
+during shutdown, but historical dates remain unverified.
+
+Calendar inputs are copied into each run and the historical comparison is
+explicitly hindsight-informed, not evidence that the information was known at
+past cutoffs. The known-from field is user-entered, not independently verified.
+Missing entries do not establish no events occurred. No event-aware results
+should be treated as independently validated event effects without reviewed
+historical coverage. The separate customer-level comparison below is event-free;
+scoped calendar indicators do not themselves create customer forecasts.
+
+### Moving beyond the fixed December experiment
+
+The user challenged the limited scoring period and lack of user-level tuning
+controls. Training already used earlier usable observations from 2021 onwards,
+but July-November evaluation alone could not establish seasonal or shutdown
+performance. A lower WAPE over 21 targets is not evidence of improvement over
+a different 273-target historical comparison.
+
+The configurable rolling workflow now defaults to 2021 onwards as training
+history, 2023 onwards as tuning origins and evaluation from 2024 through the
+latest completed extract week. Parameters are chosen before each evaluation
+calendar year using earlier complete forecast blocks; models refit on
+strictly earlier actuals at each origin. This separates parameter selection
+from the later fold without claiming that previously examined years are an
+untouched holdout. Users can change history windows, dates, horizons,
+retraining intervals, models/features, candidate grids, selection metric and
+fit budget. Fixed-run evidence is retained, not overwritten.
+
+A same-financial-week-last-year baseline, common target eligibility, yearly
+scores, lead-time scores and recorded-shutdown breakdowns test whether added
+complexity helps where intended. Scope and historical coverage remain
+limitations: recorded shutdown overlap is not proof of company-wide closure.
+Missing seasonal-baseline observations can exclude additional targets; all
+exclusions and overlapping forecast-pair counts are visible. Broader
+configuration is a means to test hypotheses, not a reason to repeatedly tune
+against the same results and call them independent evidence.
+
+### Investigating structural demand changes
+
+Business context suggested both a sustained customer
+demand transfer and a temporary customer increase followed by an exit.
+These are hypotheses about changing demand regimes, distinct from recurring
+seasonality. Customer-specific identities, dates and commercial details stay
+in approved local application records rather than public examples.
+
+A descriptive review now compares selected captured customer-ID sets with
+the remaining business, using user-supplied change boundaries. It separates
+observed GBP changes from claims about units, causality or historical group
+membership. Boundary weeks and incomplete observations are visible rather
+than forced into before/after averages. A companion shutdown panel explains
+whether missing source rows, unusable actuals or prior-lag requirements limit
+the available evaluation sample.
+
+Use this evidence to decide whether to test customer-level/group-level
+forecasts, recent-history windows or explicit regime features. No such model
+change is implied by displaying a before/after difference. Holiday calendars
+are a separate candidate input and cannot substitute for proving source
+coverage or validating genuine zero-intake weeks.
+
+### Testing customer-level forecasts without future selection
+
+Customer concentration in EDA motivated comparing five customer streams plus
+the remaining business against the company-wide method.
+
+The optional rolling comparison keeps net GBP and identical origins, horizons
+and eligible targets. To avoid selecting a customer architecture with future
+information, identities are ranked only before the first scheduled tuning
+origin and frozen thereafter. Merely ranking before an evaluation year would
+still use later information relative to earlier tuning origins. Freezing
+earlier avoids that issue but can miss today's largest accounts; new entrants
+remain in the remainder. Saved historical concentration must be checked
+against the EDA measure/period rather than assuming an approximate share.
+
+Per-stream previous-week, mean and seasonal benchmarks expose where errors
+occur. Their sums reproduce the corresponding company baselines by
+additivity, so they cannot themselves demonstrate an aggregate improvement.
+A bounded, event-free boosting comparison provides a genuinely different
+sum: each stream selects parameters from the same grid on earlier MAE.
+MAE avoids undefined WAPE during all-zero customer periods; the aggregate
+still reports pooled WAPE, MAE and bias, including year and lead breakdowns.
+Candidate and component failures are explicit, not silently replaced or
+scored from a partial set of streams.
+
+This is a test of architecture, not a claim that more models must help.
+Reconciled contributions retain unattributed value, distinguish observed
+zero contribution from missing company history, and do not establish source
+completeness. Historical Planning memberships, known exits/transfers and
+bank-holiday effects remain separate hypotheses. Repeatedly reviewed years
+remain development evidence; prospective issue-time evaluation and evidence
+of operational benefit are still required.
+
+### Consolidation checkpoint: 3 December 2026
+
+The current implementation covers weekly net-GBP intake experiments: seasonal
+benchmarks, configurable rolling tuning, a versioned business-event calendar,
+customer-change/coverage review and an optional summed customer-model comparison.
+Order-count/quantity forecasts and intake-to-output conversion remain later work.
+No model has been selected for operational planning.
+
+Run 10 completed on the same 138 origin-target pairs as Run 9. Its lag-only
+customer-model sum achieved 19.76% WAPE, compared with 20.87% for company-wide
+lag-only boosting, 19.53% for the seasonal baseline and 19.13% for company-wide
+seasonal boosting. Segmentation improved its matching lag-only comparator,
+but did not establish a new overall winner. Its 2026 WAPE was 22.85%.
+
+The customer identities were frozen from usable 2021-2022 history, before
+tuning. This avoids future-informed selection but leaves more recent major
+customers within the remainder, limiting what the experiment says about
+recent structural changes. Adaptive ranking and additional holiday/regime
+features are not implemented or approved as the next step.
+
+Further feature development is paused at this checkpoint. The priority is to
+review the existing workflow against the original planning purpose, agree the
+decision horizon and measurable acceptance criteria, and consolidate the
+evidence and unresolved source-coverage questions before selecting further work.
+Technical documentation records project questions, decisions and findings in
+one narrative, retaining genuine limitations without repeated authorship labels.
