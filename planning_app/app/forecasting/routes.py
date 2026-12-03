@@ -5,6 +5,7 @@ All writes are POST requests covered by the application's CSRF protection.
 """
 
 import csv
+import json
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -26,6 +27,8 @@ from .adjustments import (
     finding_adjustment_counts, latest_adjustments, latest_row_exclusions,
     row_exclusion_suggestion_ids, row_exclusion_suggestions, save_adjustment, save_row_exclusions,
 )
+from .business_events import EVENT_TYPES, SCOPES, event_scope_options, retire_event, save_event
+from .customer_review import customer_choices, review_customer_changes
 from .data_quality import (
     DECISION_STATUSES,
     FEATURE_AVAILABILITY,
@@ -50,9 +53,10 @@ from .data_quality import (
 )
 from .models import (
     ForecastDataDecision, ForecastDataExtract, ForecastDataNote, ForecastDataRecord,
-    ForecastExperiment, ForecastFeatureDecision, ForecastReleaseAdjustment, ForecastRowExclusion,
+    ForecastBusinessEvent, ForecastExperiment, ForecastFeatureDecision, ForecastReleaseAdjustment, ForecastRowExclusion,
 )
 from .experiments import dependencies_available, launch_experiment, start_experiment
+from .tuning_config import DEFAULT_SEARCH, MODEL_NAMES, SEGMENTATION_MODELS
 from .services import (
     get_intake_data_readiness,
     get_model_category_names,
@@ -402,6 +406,7 @@ def _experiment_page():
         ForecastExperiment.query.filter_by(extract_id=extract.id).order_by(ForecastExperiment.id.desc()).all()
         if extract else []
     )
+    runs = [item for item in runs if (item.result or {}).get("kind") != "tuning"]
     run_id = request.args.get("run_id", type=int)
     if "run_id" in request.args and (run_id is None or run_id < 1):
         abort(400, description="Choose a valid experiment.")
@@ -481,6 +486,7 @@ def experiment_history():
         .filter(ForecastExperiment.status == "completed")
         .order_by(ForecastExperiment.id.desc()).all()
     )
+    entries = [(run, extract) for run, extract in entries if (run.result or {}).get("kind") != "tuning"]
     by_id = {run.id: (run, extract) for run, extract in entries}
     selections = []
     for name, default in (("baseline", entries[1] if len(entries) > 1 else (entries[0] if entries else None)),
@@ -582,6 +588,173 @@ def experiment_start(extract_id: int):
         db.session.commit()
         flash(run.error, "danger")
     return redirect(url_for("forecasting.workflow_todo", stage="experiments", extract_id=extract_id, run_id=run.id))
+
+
+@forecasting_bp.get("/experiments/tuning")
+@login_required
+@permission_required("view_planning")
+def experiment_tuning():
+    return _tuning_page()
+
+
+def _tuning_page(form_values=None, extract_id=None):
+    extract_id = extract_id if extract_id is not None else request.args.get("extract_id", type=int)
+    extract = (
+        ForecastDataExtract.query.get_or_404(extract_id) if extract_id is not None
+        else ForecastDataExtract.query.order_by(ForecastDataExtract.id.desc()).first()
+    )
+    runs = (
+        ForecastExperiment.query.filter_by(extract_id=extract.id).order_by(ForecastExperiment.id.desc()).all()
+        if extract else []
+    )
+    runs = [item for item in runs if (item.result or {}).get("kind") == "tuning"]
+    run_id = request.args.get("run_id", type=int)
+    if "run_id" in request.args and (run_id is None or run_id < 1):
+        abort(400, description="Choose a valid tuning run.")
+    run = next((item for item in runs if item.id == run_id), None) if run_id else (runs[0] if runs else None)
+    if run_id and run is None:
+        abort(404)
+    captured = extract.captured_at.date() if extract else date.today()
+    last_monday = captured - timedelta(days=captured.weekday())
+    defaults = {
+        "training_start": "2021-01-04", "tuning_start": "2023-01-02",
+        "evaluation_start": "2024-01-01", "evaluation_end": (last_monday - timedelta(days=1)).isoformat(),
+        "window": "expanding", "window_weeks": "104", "horizon": "4", "retrain_every": "4",
+        "metric": "wape", "fit_budget": "3000",
+        "models": ["gradient_boosting", "gradient_boosting_seasonal"], "event_types": [],
+        "segmentation_model": "",
+        "search": json.dumps(DEFAULT_SEARCH, indent=2),
+    }
+    if form_values is not None:
+        defaults.update(form_values.to_dict())
+        defaults["models"] = form_values.getlist("models")
+        defaults["event_types"] = form_values.getlist("event_types")
+    return render_template(
+        "forecasting/tuning.html", title="Tune models", extract=extract, runs=runs, run=run,
+        controls=defaults, configurable_models=MODEL_NAMES,
+        segmentation_models=SEGMENTATION_MODELS,
+        models=_EXPERIMENT_MODELS | {
+            "gradient_boosting_week": "Gradient boosting + financial week",
+            "gradient_boosting_seasonal": "Gradient boosting + seasonal cycle",
+            "gradient_boosting_events": "Gradient boosting + business events",
+        },
+        can_manage=current_user.has_permission("manage_planning"),
+        can_run=current_app.config.get("APP_ENVIRONMENT") != "production",
+        dependencies=dependencies_available(),
+    )
+
+
+@forecasting_bp.get("/business-events")
+@login_required
+@permission_required("view_planning")
+def business_events():
+    edit_id = request.args.get("edit", type=int)
+    if "edit" in request.args and (edit_id is None or edit_id < 1):
+        abort(400, description="Choose a valid event.")
+    editing = db.session.get(ForecastBusinessEvent, edit_id) if edit_id else None
+    if edit_id and (editing is None or editing.retired_at is not None):
+        abort(404)
+    extract_id = request.args.get("extract_id", type=int)
+    return render_template(
+        "forecasting/business_events.html", title="Business events",
+        events=ForecastBusinessEvent.query.order_by(
+            ForecastBusinessEvent.start_date.desc(), ForecastBusinessEvent.id.desc(),
+        ).all(),
+        editing=editing, types=EVENT_TYPES, scopes=SCOPES, options=event_scope_options(),
+        can_manage=current_user.has_permission("manage_planning"), extract_id=extract_id,
+    )
+
+
+@forecasting_bp.post("/business-events/save")
+@login_required
+@permission_required("view_planning")
+@permission_required("manage_planning")
+def business_event_save():
+    edit_id = request.form.get("edit_id", type=int)
+    if request.form.get("edit_id") and (edit_id is None or edit_id < 1):
+        abort(400, description="Choose a valid event.")
+    previous = db.session.get(ForecastBusinessEvent, edit_id) if edit_id else None
+    if edit_id and previous is None:
+        abort(404)
+    try:
+        save_event(request.form, current_user.id, previous=previous)
+    except ValidationError as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+        return redirect(url_for("forecasting.business_events", edit=edit_id))
+    flash("Business event saved. Previous runs remain unchanged.", "success")
+    return redirect(url_for("forecasting.business_events"))
+
+
+@forecasting_bp.post("/business-events/<int:event_id>/retire")
+@login_required
+@permission_required("view_planning")
+@permission_required("manage_planning")
+def business_event_retire(event_id: int):
+    event = ForecastBusinessEvent.query.get_or_404(event_id)
+    try:
+        retire_event(event, current_user.id)
+    except ValidationError as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+    else:
+        flash("Event retired; its history and previous runs remain unchanged.", "success")
+    return redirect(url_for("forecasting.business_events"))
+
+
+@forecasting_bp.post("/experiments/<int:extract_id>/tuning")
+@login_required
+@permission_required("view_planning")
+@permission_required("manage_planning")
+def experiment_tuning_start(extract_id: int):
+    if current_app.config.get("APP_ENVIRONMENT") == "production":
+        abort(403, description="Development model experiments are not enabled in production.")
+    if not dependencies_available():
+        flash("Install the optional forecasting dependencies before starting an experiment.", "warning")
+        return redirect(url_for("forecasting.experiment_tuning", extract_id=extract_id))
+    try:
+        rolling_settings = None
+        if request.form.get("schema"):
+            if request.form["schema"] != "rolling-v1":
+                raise ValidationError("Choose a supported tuning configuration.")
+            rolling_settings = request.form.to_dict()
+            rolling_settings["models"] = request.form.getlist("models")
+        shutdown_periods = []
+        for line in request.form.get("shutdown_periods", "").splitlines():
+            if not line.strip():
+                continue
+            parts = line.split(",")
+            if len(parts) != 2:
+                raise ValidationError("Enter each shutdown as YYYY-MM-DD,YYYY-MM-DD.")
+            try:
+                start, end = (date.fromisoformat(part.strip()) for part in parts)
+            except ValueError as exc:
+                raise ValidationError("Enter valid shutdown dates in YYYY-MM-DD format.") from exc
+            if start > end:
+                raise ValidationError("A shutdown start date must not be after its end date.")
+            shutdown_periods.append((start, end))
+        run = start_experiment(
+            extract_id, request.form.get("capture_identity", ""), current_user.id, kind="tuning",
+            shutdown_periods=tuple(shutdown_periods),
+            event_types=frozenset(request.form.getlist("event_types")),
+            rolling_settings=rolling_settings,
+        )
+    except (ValidationError, NotFoundError) as exc:
+        flash(str(exc), "warning")
+        if request.form.get("schema") == "rolling-v1":
+            return _tuning_page(request.form, extract_id), 400
+        return redirect(url_for("forecasting.experiment_tuning", extract_id=extract_id))
+    try:
+        launch_experiment(current_app._get_current_object(), run.id)
+    except RuntimeError:
+        current_app.logger.exception("Could not start tuning experiment %s", run.id)
+        run.status = "failed"
+        run.active_key = None
+        run.error = "Could not start the background worker. Check application logs."
+        run.finished_at = datetime.now(timezone.utc)
+        db.session.commit()
+        flash(run.error, "danger")
+    return redirect(url_for("forecasting.experiment_tuning", extract_id=extract_id, run_id=run.id))
 
 
 @forecasting_bp.route("/data-readiness")
@@ -1251,6 +1424,73 @@ def weekly_intake(extract_id: int):
         concentration=concentration,
         customer_captured="Customer" in available_mix_axes(fields),
     )
+
+
+@forecasting_bp.get("/data-readiness/extracts/<int:extract_id>/customer-changes")
+@login_required
+@permission_required("view_planning")
+def customer_changes(extract_id: int):
+    extract = ForecastDataExtract.query.get_or_404(extract_id)
+    if not (REQUIRED_FIELDS | {"customer_id"}).issubset(extract.source_settings.get("fields", ())):
+        abort(400, description="This review requires captured customer IDs and weekly GBP fields.")
+    rows = list(_intake_records(extract.id))
+    if len(rows) != extract.row_count:
+        abort(400, description="Saved row count does not match the capture metadata.")
+    runs = [
+        run for run in ForecastExperiment.query.filter_by(extract_id=extract.id, status="completed")
+        .order_by(ForecastExperiment.id.desc()).all()
+        if (run.result or {}).get("schema") == "rolling-v1"
+    ]
+    run_id = request.args.get("run_id", type=int)
+    if "run_id" in request.args and (run_id is None or run_id < 1):
+        abort(400, description="Choose a valid rolling run.")
+    run = next((item for item in runs if item.id == run_id), None) if run_id else (runs[0] if runs else None)
+    if run_id and run is None:
+        abort(404)
+    captured = extract.captured_at.date()
+    latest = captured - timedelta(days=captured.weekday() + 1)
+    controls = {
+        "label_a": request.args.get("label_a", "Customer set A"),
+        "label_b": request.args.get("label_b", "Customer set B"),
+        "customer_a": request.args.getlist("customer_a"), "customer_b": request.args.getlist("customer_b"),
+        "start": request.args.get("start", date(captured.year, 1, 1).isoformat()),
+        "end": request.args.get("end", latest.isoformat()),
+        "change": request.args.get("change", ""), "exit_date": request.args.get("exit_date", ""),
+    }
+    review, error = None, None
+    chart = []
+    low, high = Decimal(0), Decimal(1)
+    if "customer_a" in request.args or "customer_b" in request.args:
+        try:
+            if any(not controls[key].strip() or len(controls[key]) > 80 for key in ("label_a", "label_b")):
+                raise ValueError("Enter distinct customer-set labels of at most 80 characters.")
+            if controls["label_a"].strip().casefold() == controls["label_b"].strip().casefold():
+                raise ValueError("Use distinct labels for the two customer sets.")
+            dates = {key: date.fromisoformat(controls[key]) for key in ("start", "end", "change", "exit_date")}
+            review = review_customer_changes(
+                rows, captured, extract.order_period,
+                customer_a=set(controls["customer_a"]), customer_b=set(controls["customer_b"]),
+                **dates, run_result=run.result if run else None,
+            )
+        except ValueError as exc:
+            error = str(exc)
+        if review:
+            values = [item[key] for item in review["weekly"] if item["eligible"] for key in ("a", "b", "other")]
+            if values:
+                low, high = min(min(values), Decimal(0)), max(max(values), Decimal(0))
+            span = high - low or Decimal(1)
+            for index, item in enumerate(review["weekly"]):
+                chart.append({
+                    **item, "index": index, "x": 65 + 660 * index / max(1, len(review["weekly"]) - 1),
+                    "ys": {key: 175 - 140 * float((item[key] - low) / span) for key in ("a", "b", "other")}
+                    if item["eligible"] else {},
+                })
+    return render_template(
+        "forecasting/customer_changes.html", title="Customer changes and coverage",
+        extract=extract, controls=controls, choices=customer_choices(rows), review=review, error=error,
+        runs=runs, run=run, chart=chart, low=low, high=high,
+        can_manage=current_user.has_permission("manage_planning"),
+    ), 400 if error else 200
 
 
 @forecasting_bp.route("/data-readiness/extracts/<int:extract_id>/distribution")

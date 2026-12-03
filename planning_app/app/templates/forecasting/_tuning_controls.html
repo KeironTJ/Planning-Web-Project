@@ -1,0 +1,30 @@
+<div class="row g-2 mb-3">
+  {% for key, label in [('training_start','Earliest training date'), ('tuning_start','First tuning origin'), ('evaluation_start','Evaluation start'), ('evaluation_end','Evaluation end (inclusive)')] %}
+  <div class="col-md-3"><label class="form-label" for="{{ key }}">{{ label }}</label><input class="form-control" type="date" id="{{ key }}" name="{{ key }}" value="{{ controls[key] }}" required></div>
+  {% endfor %}
+  <div class="col-md-3"><label class="form-label" for="window">Training window</label><select class="form-select" id="window" name="window"><option value="expanding"{% if controls.window == 'expanding' %} selected{% endif %}>Expanding from earliest date</option><option value="fixed"{% if controls.window == 'fixed' %} selected{% endif %}>Fixed-length rolling window</option></select></div>
+  {% for key, label, low, high in [('window_weeks','Fixed window (weeks; ignored for expanding)',52,520), ('horizon','Forecast horizon (weeks)',1,13), ('retrain_every','Retrain every N weeks',1,13), ('fit_budget','Maximum model fits',1,10000)] %}
+  <div class="col-md-3"><label class="form-label" for="{{ key }}">{{ label }}</label><input class="form-control" type="number" id="{{ key }}" name="{{ key }}" min="{{ low }}" max="{{ high }}" value="{{ controls[key] }}" required></div>
+  {% endfor %}
+  <div class="col-md-3"><label class="form-label" for="metric">Company-model parameter-selection metric</label><select class="form-select" id="metric" name="metric"><option value="wape"{% if controls.metric == 'wape' %} selected{% endif %}>WAPE</option><option value="mae"{% if controls.metric == 'mae' %} selected{% endif %}>MAE</option></select></div>
+</div>
+<p class="small text-muted">Origins start on the first Monday on/after the tuning date, spaced by the retraining interval. Horizons longer than that interval overlap; scores count forecast-origin/target pairs. Shorter horizons leave intentional gaps. The same-financial-week-last-year baseline must have an available prior actual inside the training window; week 53 is not substituted with week 52. This common eligibility can exclude additional targets.</p>
+<fieldset class="mb-3"><legend class="fs-6">Models and feature sets</legend>
+  {% for key, label in configurable_models.items() %}
+  <div class="form-check"><input class="form-check-input" type="checkbox" id="model_{{ key }}" name="models" value="{{ key }}"{% if key in controls.models %} checked{% endif %}><label class="form-check-label" for="model_{{ key }}">{{ label }}</label></div>
+  {% endfor %}
+</fieldset>
+<fieldset class="mb-3"><legend class="fs-6">Optional customer-level comparison (net GBP)</legend>
+  <label class="form-label" for="segmentation_model">Top five customers plus remaining business</label>
+  <select class="form-select" name="segmentation_model" id="segmentation_model">
+    <option value="">Off &mdash; company-wide only</option>
+    {% for key, label in segmentation_models.items() %}<option value="{{ key }}"{% if controls.segmentation_model == key %} selected{% endif %}>{{ label }} per customer, then sum</option>{% endfor %}
+  </select>
+  <p class="small text-muted mt-2">Select the same company-wide model above as a comparator. Customer identities are ranked by positive recorded net GBP before the first tuning origin and frozen for the whole experiment; they may differ from today's top five. The remainder includes all other and unattributed customer value. Each of the six streams gets the same parameter grid, selected separately on earlier MAE (defined even for all-zero targets). The extra six-stream fits count against your budget.</p>
+  <p class="small text-warning">This models recorded contributions, not verified customer demand: no attributed value is zero only where the company week is observed. Missing company weeks remain unavailable. Customer events, current Planning groups and demand-transfer/exit dates are not automatically applied to these models. Previous-week, mean and seasonal-naive customer baselines sum to the existing company baselines; the separate learned sum is the actual segmentation test.</p>
+</fieldset>
+<details class="mb-3"><summary>Parameter search (advanced)</summary>
+  <label class="form-label mt-2" for="search">Candidate values as JSON lists</label>
+  <textarea class="form-control font-monospace" id="search" name="search" rows="15" required>{{ controls.search }}</textarea>
+  <p class="small text-muted">Lists form a Cartesian grid (maximum 32 combinations per model). Boosting settings are shared across its feature variants, with random seed fixed at 42. The first combination is the configured default comparator, not necessarily the original application default. Regression: boolean intercept. ARIMA: [p,d,q] orders with each value 0–2 and trend "n". Boosting: trees 1–300, rate 0.001–1, depth 1–5, minimum leaf 1–52. The fit budget includes yearly tuning, default/selected evaluation and the next forecast.</p>
+</details>

@@ -1,3 +1,4 @@
+import json
 import runpy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -10,8 +11,10 @@ from alembic.operations import Operations
 from app.core.exceptions import ValidationError
 from app.forecasting.data_quality import delete_unreviewed_extract
 from app.forecasting.experiments import _execute_experiment, start_experiment
-from app.forecasting.models import ForecastDataExtract, ForecastDataRecord, ForecastExperiment
+from app.forecasting.models import ForecastBusinessEvent, ForecastDataExtract, ForecastDataRecord, ForecastExperiment
 from app.forecasting.weekly_intake import REQUIRED_FIELDS
+from app.planning.workorder_plan.models import CustomerGroup
+from app.sales.orders.models import SalesOrder
 from .conftest import login
 
 
@@ -45,6 +48,94 @@ def sample_result():
             for label in ("All", "No flags", "No outliers", "Neither")
         ],
     }
+
+
+def sample_tuning_result():
+    return {
+        "kind": "tuning", "analysis_rules": "test", "python": "test",
+        "scikit_learn": "test", "statsmodels": "test", "code_sha256": {"test.py": "a" * 64},
+        "validation_start": "2025-01-06", "validation_end": "2026-07-05",
+        "test_start": "2026-07-06", "test_end": "2026-11-29",
+        "validation_weeks": 78, "test_weeks": 21, "excluded_weeks": [],
+        "candidates": [{
+            "model": "Linear regression", "selected": {"fit_intercept": True},
+            "results": [
+                {"settings": {"fit_intercept": True}, "wape": "20"},
+                {"settings": {"fit_intercept": False}, "error": "did not converge"},
+            ],
+        }],
+        "test": [{"model": "Linear regression", "variant": "Tuned", "weeks": 21,
+                  "wape": "19", "mae": "10", "bias": "-2"}],
+        "forecast_training_rows": 292,
+        "forecasts": [
+            {"week_start": "2026-11-30", "week_end": "2026-12-06",
+             "predictions": {"regression": "123"}},
+        ],
+    }
+
+
+def test_tuning_run_is_separate_from_comparisons_and_respects_permissions(
+    app, db_session, client, planner_user, viewer_user, monkeypatch,
+):
+    extract = saved_extract(db_session)
+    monkeypatch.setattr("app.forecasting.routes.dependencies_available", lambda: True)
+    launched = []
+    monkeypatch.setattr("app.forecasting.routes.launch_experiment", lambda app, run_id: launched.append(run_id))
+    login(client, planner_user.email, "Planner!Pass1234")
+    endpoint = f"/ai-tools/experiments/{extract.id}/tuning"
+    invalid = client.post(endpoint, data={
+        "capture_identity": extract.capture_identity, "shutdown_periods": "2026-12-27,2026-12-21",
+    }, follow_redirects=True)
+    assert b"start date must not be after" in invalid.data
+    response = client.post(endpoint, data={
+        "capture_identity": extract.capture_identity, "shutdown_periods": "2026-12-21,2027-01-03",
+    })
+    assert response.status_code == 302
+    run = db_session.get(ForecastExperiment, launched[0])
+    assert run.result == {
+        "kind": "tuning", "shutdown_periods": [["2026-12-21", "2027-01-03"]],
+        "event_types": [], "events": [],
+    } and run.status == "queued"
+    with pytest.raises(ValidationError, match="already running"):
+        start_experiment(extract.id, extract.capture_identity, planner_user.id)
+    periods_seen = []
+    def tuning_result(extract, periods, *, events, event_types):
+        periods_seen.extend(periods)
+        assert events == () and event_types == frozenset()
+        return sample_tuning_result()
+    monkeypatch.setattr("app.forecasting.experiments._tuning_result_for_extract", tuning_result)
+    _execute_experiment(app, run.id)
+    db_session.expire_all()
+    run = db_session.get(ForecastExperiment, run.id)
+    assert run.status == "completed" and run.active_key is None
+    assert periods_seen[0][0].isoformat() == "2026-12-21"
+
+    client.get("/auth/logout")
+    login(client, viewer_user.email, "Viewer!Pass1234")
+    html = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}").get_data(as_text=True)
+    assert "December development forecasts" in html
+    assert "No legacy shutdown flags were configured" in html
+    assert "19.00%" in html and "123.00" in html and "did not converge" in html
+    assert "not an untouched final holdout" in html
+    assert 'aria-current="page">Compare models' in html
+    comparison = client.get(f"/ai-tools/workflow/experiments?extract_id={extract.id}")
+    assert b"No saved comparison for this extract" in comparison.data
+    assert b"No completed comparisons" in client.get("/ai-tools/experiments/history").data
+    result = sample_tuning_result()
+    result["year_end_backtest"] = {
+        "scores": [{"model": "Gradient boosting", "weeks": 18, "wape": "30", "mae": "10", "bias": "2"}],
+        "excluded": ["2025-12-29: actual unavailable or flagged"],
+    }
+    result["shutdown_periods"] = [{"start": "2026-12-01", "end": "2026-12-02"}]
+    result["forecasts"][0]["shutdown"] = True
+    result["forecasts"][0]["predictions"]["gradient_boosting_seasonal"] = "80"
+    run.result = result
+    db_session.commit()
+    html = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}").get_data(as_text=True)
+    assert "Year-end recursive comparison" in html and "30.00%" in html
+    assert "Configured overlap" in html and "Gradient boosting + seasonal cycle" in html
+    assert "2025-12-29: actual unavailable or flagged" in html
+    assert client.post(endpoint, data={"capture_identity": extract.capture_identity}).status_code == 403
 
 
 def test_run_is_recorded_once_across_requests_and_completion_is_viewable(
@@ -256,3 +347,200 @@ def test_experiment_migration_round_trip():
             assert "forecast_experiments" in sa.inspect(conn).get_table_names()
             migration["downgrade"]()
             assert "forecast_experiments" not in sa.inspect(conn).get_table_names()
+
+
+def test_business_event_permissions_validation_and_version_history(db_session, client, planner_user, viewer_user):
+    group = CustomerGroup(name="Synthetic planning group")
+    db_session.add_all([group, SalesOrder(order_num=1, order_line=1, rel_num=1,
+                                         customer_id="C1", customer_name="Test customer", customer_group="E1")])
+    db_session.commit()
+    login(client, viewer_user.email, "Viewer!Pass1234")
+    assert client.get("/ai-tools/business-events").status_code == 200
+    assert client.post("/ai-tools/business-events/save", data={}).status_code == 403
+    client.get("/auth/logout")
+    login(client, planner_user.email, "Planner!Pass1234")
+    values = {"name": "Campaign", "event_type": "promotion", "scope": "planning_group",
+              "planning_group_key": str(group.id), "start_date": "2025-03-01", "end_date": "2025-03-07",
+              "known_from": "2025-02-01"}
+    invalid = client.post("/ai-tools/business-events/save", data={**values, "planning_group_key": "E1"}, follow_redirects=True)
+    assert b"Choose an existing customer or customer group" in invalid.data
+    invalid = client.post("/ai-tools/business-events/save", data={**values, "end_date": "2025-02-01"}, follow_redirects=True)
+    assert b"start date must not be after" in invalid.data
+    client.post("/ai-tools/business-events/save", data=values)
+    original = ForecastBusinessEvent.query.one()
+    assert original.scope_label == group.name and original.created_by_id == planner_user.id
+    client.post("/ai-tools/business-events/save", data={**values, "edit_id": original.id, "name": "Revised"})
+    db_session.expire_all()
+    revised = ForecastBusinessEvent.query.filter_by(retired_at=None).one()
+    assert revised.supersedes_id == original.id and db_session.get(ForecastBusinessEvent, original.id).retired_at
+    assert b"already been replaced or retired" in client.post(
+        f"/ai-tools/business-events/{original.id}/retire", follow_redirects=True,
+    ).data
+    assert b"Revised" in client.get("/ai-tools/business-events").data
+    client.post(f"/ai-tools/business-events/{revised.id}/retire")
+    assert ForecastBusinessEvent.query.filter_by(retired_at=None).count() == 0
+
+
+def test_event_snapshot_survives_calendar_changes_and_reaches_worker(
+    app, db_session, client, planner_user, monkeypatch,
+):
+    from app.forecasting.business_events import retire_event, save_event
+    extract = saved_extract(db_session)
+    event = save_event({"name": "Synthetic shutdown", "event_type": "shutdown", "scope": "all",
+                        "start_date": "2025-01-01", "end_date": "2025-01-02"}, planner_user.id)
+    monkeypatch.setattr("app.forecasting.routes.dependencies_available", lambda: True)
+    launched = []
+    monkeypatch.setattr("app.forecasting.routes.launch_experiment", lambda app, run_id: launched.append(run_id))
+    login(client, planner_user.email, "Planner!Pass1234")
+    response = client.post(f"/ai-tools/experiments/{extract.id}/tuning", data={
+        "capture_identity": extract.capture_identity, "event_types": ["shutdown"],
+    })
+    assert response.status_code == 302 and len(launched) == 1
+    run = db_session.get(ForecastExperiment, launched[0])
+    captured = run.result["events"]
+    retire_event(event, planner_user.id)
+    seen = {}
+    def tuning_result(extract, periods, *, events, event_types):
+        seen.update(events=events, event_types=event_types)
+        result = sample_tuning_result()
+        result["forecasts"][0]["events"] = [{
+            "name": events[0]["name"], "event_type": events[0]["event_type"],
+            "scope": events[0]["scope"], "scope_label": events[0]["scope_label"],
+        }]
+        return {**result, "events": list(events), "event_types": sorted(event_types)}
+    monkeypatch.setattr("app.forecasting.experiments._tuning_result_for_extract", tuning_result)
+    _execute_experiment(app, run.id)
+    db_session.expire_all()
+    run = db_session.get(ForecastExperiment, run.id)
+    assert run.status == "completed" and run.result["events"] == captured
+    assert seen == {"events": tuple(captured), "event_types": frozenset({"shutdown"})}
+    page = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}")
+    assert page.status_code == 200 and b"Synthetic shutdown" in page.data
+    assert b"Retrospective calendar snapshot" in page.data
+
+
+def test_business_event_migration_round_trip():
+    path = Path(__file__).parents[1] / "migrations" / "versions" / "c8a1e47b93d5_add_forecast_business_events.py"
+    migration = runpy.run_path(str(path))
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE users (id INTEGER PRIMARY KEY)"))
+        with Operations.context(MigrationContext.configure(conn)):
+            migration["upgrade"]()
+            assert "forecast_business_events" in sa.inspect(conn).get_table_names()
+            migration["downgrade"]()
+            assert "forecast_business_events" not in sa.inspect(conn).get_table_names()
+
+
+def test_rolling_form_preflights_before_queueing_and_saves_exact_settings(
+    app, db_session, client, planner_user, viewer_user, monkeypatch,
+):
+    from app.forecasting.tuning_config import DEFAULT_SEARCH
+    from scripts.rolling_model_tuning import run_evaluation
+    from app.forecasting.tuning_config import RollingSettings
+    from .test_weekly_model_tuning import history
+    extract = saved_extract(db_session)
+    extract.captured_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    db_session.commit()
+    monkeypatch.setattr("app.forecasting.experiments._completed_weeks", lambda extract: history())
+    monkeypatch.setattr("app.forecasting.routes.dependencies_available", lambda: True)
+    launched = []
+    monkeypatch.setattr("app.forecasting.routes.launch_experiment", lambda app, run_id: launched.append(run_id))
+    login(client, planner_user.email, "Planner!Pass1234")
+    endpoint = f"/ai-tools/experiments/{extract.id}/tuning"
+    values = {
+        "schema": "rolling-v1", "capture_identity": extract.capture_identity,
+        "training_start": "2021-01-04", "tuning_start": "2023-01-02",
+        "evaluation_start": "2024-01-01", "evaluation_end": "2025-12-28",
+        "window": "fixed", "window_weeks": 104, "horizon": 4,
+        "retrain_every": 4, "metric": "mae", "fit_budget": 3000,
+        "models": ["regression"], "search": json.dumps(DEFAULT_SEARCH),
+    }
+    response = client.post(endpoint, data={**values, "fit_budget": 1})
+    assert response.status_code == 400 and b"fit budget" in response.data
+    assert b'value="fixed" selected' in response.data and b'value="mae" selected' in response.data
+    assert not launched and ForecastExperiment.query.count() == 0
+    response = client.post(endpoint, data={
+        **values, "models": ["gradient_boosting_seasonal", "gradient_boosting_events"], "event_types": ["promotion"],
+    })
+    assert response.status_code == 400 and b"no recorded promotion" in response.data
+    assert not launched and ForecastExperiment.query.count() == 0
+    assert client.post(endpoint, data=values).status_code == 302 and len(launched) == 1
+    run = db_session.get(ForecastExperiment, launched[0])
+    assert run.result["schema"] == "rolling-v1"
+    assert run.result["settings"]["window"] == "fixed"
+    assert run.result["settings"]["search"] == DEFAULT_SEARCH
+    seen = {}
+    def result_for_extract(extract, settings, events, event_types):
+        seen.update(settings=settings, events=events, event_types=event_types)
+        return {
+            "kind": "tuning", "analysis_rules": "test", "python": "test",
+            "scikit_learn": "test", "statsmodels": "test", "code_sha256": {},
+            **run_evaluation(history(), extract.captured_at.date(), RollingSettings.parse(settings), events, event_types),
+        }
+    monkeypatch.setattr("app.forecasting.experiments._rolling_result_for_extract", result_for_extract)
+    _execute_experiment(app, run.id)
+    db_session.expire_all()
+    run = db_session.get(ForecastExperiment, run.id)
+    assert run.status == "completed", run.error
+    assert seen["settings"] == run.result["settings"] and seen["event_types"] == frozenset()
+    html = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}")
+    assert html.status_code == 200
+    for text in (b"rolling evaluation", b"Same financial week last year", b"Recorded shutdown",
+                 b"Parameter selection by evaluation year", b"Next development forecasts", b"2024"):
+        assert text in html.data
+    client.get("/auth/logout")
+    login(client, viewer_user.email, "Viewer!Pass1234")
+    assert client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}").status_code == 200
+    assert client.post(endpoint, data=values).status_code == 403
+
+
+def test_customer_rolling_experiment_preflight_worker_and_saved_rendering(
+    app, db_session, client, planner_user, monkeypatch,
+):
+    from .test_rolling_model_tuning import customer_configuration, customer_history
+
+    extract = saved_extract(db_session)
+    extract.captured_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    rows = customer_history()
+    extract.row_count = len(rows)
+    for index, row in enumerate(rows):
+        db_session.add(ForecastDataRecord(
+            extract_id=extract.id, source_row_id=index + 1, data=row, findings=[], has_findings=False,
+        ))
+    db_session.commit()
+    monkeypatch.setattr("app.forecasting.routes.dependencies_available", lambda: True)
+    launched = []
+    monkeypatch.setattr("app.forecasting.routes.launch_experiment", lambda app, run_id: launched.append(run_id))
+    login(client, planner_user.email, "Planner!Pass1234")
+    endpoint = f"/ai-tools/experiments/{extract.id}/tuning"
+    settings = customer_configuration().as_dict()
+    values = {
+        **settings, "search": json.dumps(settings["search"]),
+        "schema": "rolling-v1", "capture_identity": extract.capture_identity,
+    }
+    response = client.post(endpoint, data=values)
+    assert response.status_code == 400 and b"no captured customer IDs" in response.data
+    assert not launched and ForecastExperiment.query.count() == 0
+    assert b'value="gradient_boosting_seasonal" selected' in response.data
+    extract.source_settings = {**extract.source_settings, "fields": [*REQUIRED_FIELDS, "customer_id"]}
+    db_session.commit()
+    values["capture_identity"] = extract.capture_identity
+    assert client.post(endpoint, data=values).status_code == 302 and len(launched) == 1
+    run = db_session.get(ForecastExperiment, launched[0])
+    assert run.result["settings"]["segmentation_model"] == "gradient_boosting_seasonal"
+    _execute_experiment(app, run.id)
+    db_session.expire_all()
+    run = db_session.get(ForecastExperiment, run.id)
+    assert run.status == "completed", run.error
+    assert run.result["code_sha256"]["customer_forecasting.py"]
+    assert len(run.result["customer_forecasting"]["ranking"]["customers"]) == 5
+    assert any(row["model"] == "customer_sum" for row in run.result["scores"])
+    html = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}")
+    assert html.status_code == 200
+    for text in (
+        b"Customer forecasting: top five plus remainder", b"Top five + remainder (sum)",
+        b"Baseline reconciliation", b"Saved customer origin-target predictions", b"not an assumed 80%",
+        b"customer:C5", b"Next forecast components",
+    ):
+        assert text in html.data

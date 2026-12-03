@@ -1,0 +1,140 @@
+{% extends "forecasting/_base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block tool_page_header %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom pt-2 pb-2 mb-3">
+  <h1 class="h3 mb-0">Tune models</h1>
+  {% if extract %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.customer_changes', extract_id=extract.id) }}">Customer changes and coverage</a>{% endif %}
+  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.business_events', extract_id=extract.id if extract else none) }}">Business events</a>
+  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.workflow_todo', stage='experiments', extract_id=extract.id if extract else none) }}">Back to model comparison</a>
+</div>
+{% endblock %}
+{% block content %}
+<div class="container-fluid pb-4">
+  <div class="alert alert-warning">
+    <strong>Development only.</strong> Forecasts are not issued forecasts. The historical data is a single current snapshot, not an as-of backtest, and earlier-year completeness remains unverified.
+  </div>
+  {% if not extract %}
+  <p>No saved extract is available. Save data before tuning.</p>
+  {% else %}
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">Rolling tuning and evaluation &middot; {{ extract.reference }}</h2>
+    <p>Use earlier history to train, earlier rolling forecasts to select parameters, then evaluate across later years. Parameters are reselected before each evaluation calendar year, using only forecast blocks that finish before that year's evaluation begins. Training expands or rolls forward at each origin; later lags within a forecast block are predictions, never future actuals.</p>
+    <p class="small text-muted">Defaults use 2021 onwards for training, 2023 onwards for parameter selection, and 2024 onwards for evaluation. Later folds can learn from earlier evaluation years. These periods have been inspected during development: this is not an untouched final holdout. Quality-flagged and unavailable observations are not filled. One background experiment can run at a time.</p>
+    {% if not can_run %}
+    <p>Starting development experiments is disabled in production.</p>
+    {% elif not dependencies %}
+    <p>Install the optional forecasting dependencies before starting.</p>
+    {% elif can_manage %}
+    <form method="post" action="{{ url_for('forecasting.experiment_tuning_start', extract_id=extract.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">
+      <input type="hidden" name="schema" value="rolling-v1">
+      {% include "forecasting/_tuning_controls.html" %}
+      <fieldset class="mb-2"><legend class="fs-6">Optional business-event features</legend>
+        <div class="form-check"><input class="form-check-input" type="checkbox" name="event_types" value="shutdown" id="use_shutdown"{% if 'shutdown' in controls.event_types %} checked{% endif %}><label class="form-check-label" for="use_shutdown">Use recorded shutdowns</label></div>
+        <div class="form-check"><input class="form-check-input" type="checkbox" name="event_types" value="promotion" id="use_promotion"{% if 'promotion' in controls.event_types %} checked{% endif %}><label class="form-check-label" for="use_promotion">Use recorded promotions</label></div>
+      </fieldset>
+      <p class="small text-muted">To use events, select both the business-event model and its event-free seasonal comparator above. Each selected event type needs historical training examples before selection in every evaluation fold. Unsupported features and excessive fit counts are rejected here before creating a run; they are never silently switched off. The calendar is copied into the run. Retrospective entries are hindsight-informed, not as-of evidence.</p>
+      <button class="btn btn-primary btn-sm" type="submit">Run rolling tuning and forecasts</button>
+    </form>
+    {% else %}
+    <p>Starting an experiment requires manage planning permission.</p>
+    {% endif %}
+  </div></section>
+  {% if runs %}
+  <form method="get" class="d-flex flex-wrap align-items-end gap-2 mb-3">
+    <input type="hidden" name="extract_id" value="{{ extract.id }}">
+    <div><label class="form-label small" for="run_id">Saved tuning run</label>
+      <select class="form-select form-select-sm" id="run_id" name="run_id">
+        {% for item in runs %}<option value="{{ item.id }}"{% if item.id == run.id %} selected{% endif %}>Run {{ item.id }} — {{ item.requested_at.strftime('%d/%m/%Y %H:%M:%S') }} UTC — {{ item.status }}</option>{% endfor %}
+      </select>
+    </div>
+    <button class="btn btn-sm btn-outline-primary" type="submit">Open</button>
+  </form>
+  {% endif %}
+  {% if not run %}
+  <p>No tuning run has been saved for this extract.</p>
+  {% elif run.status in ('queued', 'running') %}
+  <div class="alert alert-info" role="status">Run {{ run.id }} is {{ run.status }}. Reload to check progress. If interrupted, a run can be replaced after six hours.</div>
+  {% elif run.status == 'failed' %}
+  <div class="alert alert-danger" role="alert">Run {{ run.id }} failed: {{ run.error }}</div>
+  {% elif run.status == 'completed' %}
+  {% set result = run.result %}
+  {% if result.schema == 'rolling-v1' %}
+  {% include "forecasting/_rolling_results.html" %}
+  {% else %}
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">Run {{ run.id }} &middot; {{ extract.reference }}</h2>
+    <p>Tuning: {{ result.validation_start | uk_date }}–{{ result.validation_end | uk_date }} ({{ result.validation_weeks }} targets).
+      Reserved comparison: {{ result.test_start | uk_date }}–{{ result.test_end | uk_date }} ({{ result.test_weeks }} targets).
+      Excluded target weeks: {{ result.excluded_weeks | length }}.</p>
+    {% if result.excluded_weeks %}<details><summary>Excluded target weeks</summary><p>{{ result.excluded_weeks | join(', ') }}</p></details>{% endif %}
+    {% if result.event_types is defined %}
+    <p>Event features: {{ result.event_types | join(', ') if result.event_types else 'Off' }}. Active events snapshotted: {{ result.events | length }}.</p>
+    <p class="small text-warning">Retrospective calendar snapshot: entries and revisions may not have been known at the extract date or historical forecast dates. Known-from dates are user-entered and not verified. No recorded event does not establish that none occurred. Scoped events are separate count and overlapping-day signals, not universal shutdowns or customer-level forecasts.</p>
+    <details><summary>Saved event snapshot</summary>
+      <ul class="small">{% for event in result.events %}<li>{{ event.name }} ({{ event.event_type }}, {{ event.scope }}{% if event.scope_label %}: {{ event.scope_label }}{% endif %}): {{ event.start | uk_date }}–{{ event.end | uk_date }}; known from {{ event.known_from | uk_date if event.known_from else 'unknown' }}; recorded {{ event.created_at }} UTC.</li>{% else %}<li>No active events recorded when this run was requested.</li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+    <details><summary>Provenance</summary>
+      <p class="small">Extract SHA-256: <code class="text-break">{{ run.extract_hash }}</code><br>
+      {{ result.analysis_rules }} &middot; Python {{ result.python }} &middot; scikit-learn {{ result.scikit_learn }} &middot; statsmodels {{ result.statsmodels }}</p>
+      <ul class="small">{% for name, digest in result.code_sha256.items() %}<li>{{ name }}: <code class="text-break">{{ digest }}</code></li>{% endfor %}</ul>
+    </details>
+  </div></section>
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">Settings tested</h2>
+    <p class="small text-muted">Lower tuning WAPE is better. A candidate that fails any fit is not selected; its error is shown instead of a partial score.</p>
+    {% for candidate in result.candidates %}
+    <h3 class="h6">{{ candidate.model }}</h3>
+    <div class="table-responsive"><table class="table table-sm">
+      <thead><tr><th>Settings</th><th>Tuning WAPE</th><th>Selection</th></tr></thead>
+      <tbody>{% for item in candidate.results %}<tr>
+        <td><code>{{ item.settings }}</code></td>
+        <td>{% if item.error %}Failed: {{ item.error }}{% else %}{{ '{:.2f}%'.format(item.wape | float) }}{% endif %}</td>
+        <td>{% if item.settings == candidate.selected %}Selected{% endif %}</td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+    {% endfor %}
+  </div></section>
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">July–November comparison</h2>
+    <p class="small text-muted">Same eligible one-week-ahead targets for each method; later fits use actual earlier weeks. Positive bias means overforecast. This does not measure multi-week recursive accuracy.</p>
+    <div class="table-responsive"><table class="table table-sm table-striped">
+      <thead><tr><th>Method</th><th>Variant</th><th class="text-end">Weeks</th><th class="text-end">WAPE</th><th class="text-end">MAE GBP</th><th class="text-end">Bias GBP</th></tr></thead>
+      <tbody>{% for row in result.test %}<tr>
+        <th>{{ row.model }}</th><td>{{ row.variant }}</td>
+        {% if row.error %}<td colspan="4">Failed: {{ row.error }}</td>
+        {% else %}<td class="text-end">{{ row.weeks }}</td><td class="text-end">{{ '{:.2f}%'.format(row.wape | float) }}</td><td class="text-end">{{ '{:,.2f}'.format(row.mae | float) }}</td><td class="text-end">{{ '{:+,.2f}'.format(row.bias | float) }}</td>{% endif %}
+      </tr>{% endfor %}</tbody>
+    </table></div>
+  </div></section>
+  {% if result.year_end_backtest is defined %}
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">Year-end recursive comparison</h2>
+    <p class="small text-muted">Fixed default boosting settings and recursive baselines, fitted before each December 2022–2025. All methods use the same available target weeks. This retrospective snapshot is not historical as-of evidence. Shutdown dates are not verified; unavailable or flagged actuals are excluded, not treated as zero.</p>
+    <div class="table-responsive"><table class="table table-sm table-striped">
+      <thead><tr><th>Method</th><th class="text-end">Weeks</th><th class="text-end">WAPE</th><th class="text-end">MAE GBP</th><th class="text-end">Bias GBP</th></tr></thead>
+      <tbody>{% for row in result.year_end_backtest.scores %}<tr><th>{{ row.model }}</th><td class="text-end">{{ row.weeks }}</td><td class="text-end">{{ '{:.2f}%'.format(row.wape | float) }}</td><td class="text-end">{{ '{:,.2f}'.format(row.mae | float) }}</td><td class="text-end">{{ '{:+,.2f}'.format(row.bias | float) }}</td></tr>{% else %}<tr><td colspan="5">No usable year-end targets.</td></tr>{% endfor %}</tbody>
+    </table></div>
+    <details><summary>Unavailable targets and skipped years ({{ result.year_end_backtest.excluded | length }})</summary><p>{{ result.year_end_backtest.excluded | join(', ') }}</p></details>
+  </div></section>
+  {% endif %}
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">December development forecasts</h2>
+    <p class="small text-muted">Models are fitted once using {{ result.forecast_training_rows }} prior training rows. From the week beginning 30 November, later lags use earlier predictions, not future actuals. The first week was already partial at capture; it does not use partial actuals. These are whole financial weeks, including dates outside December; do not sum them as a calendar-month forecast. Legacy shutdown flags do not change predictions; selected calendar features affect only the separate event-aware model.</p>
+    {% if result.shutdown_periods is not defined or not result.shutdown_periods %}
+    <p class="text-warning">No legacy shutdown flags were configured for this run; unmarked weeks are not confirmed open. For newer runs, see the saved event snapshot above.</p>
+    {% else %}
+    <p class="small">Configured shutdown dates: {% for period in result.shutdown_periods %}{{ period.start | uk_date }}–{{ period.end | uk_date }}{% if not loop.last %}; {% endif %}{% endfor %}. Weeks without an overlap are not independently confirmed open.</p>
+    {% endif %}
+    <div class="table-responsive"><table class="table table-sm table-striped">
+      <thead><tr><th>Week starting</th><th>Week ending</th><th>Legacy shutdown flag</th>{% if result.events is defined %}<th>Recorded overlapping events</th>{% endif %}{% for key in result.forecasts[0].predictions %}<th class="text-end">{{ models[key] }} GBP</th>{% endfor %}</tr></thead>
+      <tbody>{% for row in result.forecasts %}<tr><th>{{ row.week_start | uk_date }}</th><td>{{ row.week_end | uk_date }}</td><td>{{ 'Configured overlap' if row.shutdown else 'Not configured' }}</td>{% if result.events is defined %}<td>{% for event in row.events %}{{ event.name }} ({{ event.event_type }}, {{ event.scope }}{% if event.scope_label %}: {{ event.scope_label }}{% endif %}){% if not loop.last %}; {% endif %}{% else %}None recorded{% endfor %}</td>{% endif %}{% for key in result.forecasts[0].predictions %}<td class="text-end">{{ '{:,.2f}'.format(row.predictions[key] | float) }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    </table></div>
+  </div></section>
+  {% endif %}
+  {% endif %}
+  {% endif %}
+</div>
+{% endblock %}

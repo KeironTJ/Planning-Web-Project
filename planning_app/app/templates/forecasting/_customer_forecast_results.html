@@ -1,0 +1,45 @@
+{% set customer = result.customer_forecasting %}
+<section class="card mb-3"><div class="card-body">
+  <h2 class="h5">Customer forecasting: top five plus remainder</h2>
+  <p>Separate <strong>{{ names[customer.model] }}</strong> models, summed into the company-wide comparison below.
+    Customer identities were frozen from {{ customer.ranking.weeks }} usable historical weeks starting no earlier than
+    {{ customer.ranking.earliest | uk_date }}, strictly before {{ customer.ranking.cutoff | uk_date }}.
+    Their share of recorded historical net GBP was
+    {{ '{:.1f}%'.format(customer.ranking.top_five_share | float) if customer.ranking.top_five_share is not none else 'unavailable' }}&mdash;not an assumed 80%.</p>
+  <p class="small text-muted">The remainder includes every unselected/new customer and missing/conflicting customer attribution. Identities are captured IDs, not current Planning groups. All methods use identical company-eligible targets and horizons. Customer WAPEs below are diagnostic; the company score comes from summed predictions and actuals, never their average. Zero-denominator WAPE remains unavailable.</p>
+  <div class="table-responsive"><table class="table table-sm">
+    <thead><tr><th>Selected captured customer ID</th><th>Prior net GBP used for ranking</th></tr></thead><tbody>
+      {% for entry in customer.ranking.customers %}<tr><th>{{ entry.customer_id }}</th><td>{{ '{:,.2f}'.format(entry.net_gbp | float) }}</td></tr>{% endfor %}
+    </tbody>
+  </table></div>
+  <details><summary>Per-stream baseline and learned scores</summary>
+    <div class="table-responsive"><table class="table table-sm">
+      <thead><tr><th>Stream (captured ID)</th><th>Method</th><th>Period</th><th>Pairs</th><th>WAPE</th><th>MAE GBP</th><th>Bias GBP</th></tr></thead><tbody>
+      {% for row in customer.scores %}<tr><th>{{ row.stream }}</th><td>{{ names[row.model] }}</td><td>{{ row.group }}</td><td>{{ row.pairs }}</td><td>{{ '{:.2f}%'.format(row.wape | float) if row.wape is not none else 'Unavailable' }}</td><td>{{ '{:,.2f}'.format(row.mae | float) if row.mae is not none else 'Unavailable' }}</td><td>{{ '{:+,.2f}'.format(row.bias | float) if row.bias is not none else 'Unavailable' }}</td></tr>{% endfor %}
+    </tbody></table></div>
+  </details>
+  <details><summary>Per-stream parameter selection (earlier MAE)</summary>
+    {% for selection in customer.selections %}
+    <details class="mb-2"><summary>{{ selection.year }} &middot; {{ selection.stream }} &middot; {{ selection.selected }}</summary>
+      <p class="small">Last tuning block ends {{ selection.tuning_last | uk_date }}. Selection uses MAE so zero-intake periods remain scoreable.</p>
+      <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Settings</th><th>Tuning MAE GBP</th><th>Tuning WAPE</th></tr></thead><tbody>
+        {% for candidate in selection.candidates %}<tr><td><code>{{ candidate.settings }}</code></td>{% if candidate.error %}<td colspan="2">Failed: {{ candidate.error }}</td>{% else %}<td>{{ '{:,.2f}'.format(candidate.mae | float) }}</td><td>{{ '{:.2f}%'.format(candidate.wape | float) if candidate.wape is not none else 'Unavailable' }}</td>{% endif %}</tr>{% endfor %}
+      </tbody></table></div>
+    </details>
+    {% endfor %}
+  </details>
+  <details><summary>Baseline reconciliation</summary>
+    <p class="small">These additive baseline sums must reproduce their company-wide counterparts; they are not independent improvements.</p>
+    <ul class="small">{% for row in customer.baseline_reconciliation %}<li>{{ names[row.model] }}: maximum absolute forecast difference {{ row.max_difference_gbp }} GBP.</li>{% endfor %}</ul>
+  </details>
+  <details><summary>Next forecast components</summary>
+    <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Week starting</th>{% for stream in customer.streams %}<th>{{ stream }} GBP</th>{% endfor %}</tr></thead><tbody>
+      {% for forecast in result.forecasts %}{% set index = loop.index0 %}<tr><th>{{ forecast.week_start | uk_date }}</th>{% for stream in customer.streams %}<td>{{ '{:,.2f}'.format(customer.future[stream][index] | float) if stream in customer.future else 'Failed; see errors' }}</td>{% endfor %}</tr>{% endfor %}
+    </tbody></table></div>
+  </details>
+  <details><summary>Saved customer origin-target predictions</summary>
+    <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Stream</th><th>Method</th><th>Origin</th><th>Target</th><th>Lead</th><th>Actual GBP</th><th>Prediction GBP</th></tr></thead><tbody>
+      {% for row in customer.predictions %}<tr><td>{{ row.stream }}</td><td>{{ names[row.model] }}</td><td>{{ row.origin | uk_date }}</td><td>{{ row.target | uk_date }}</td><td>{{ row.lead }}</td><td>{{ '{:,.2f}'.format(row.actual | float) }}</td><td>{{ '{:,.2f}'.format(row.prediction | float) }}</td></tr>{% endfor %}
+    </tbody></table></div>
+  </details>
+</div></section>

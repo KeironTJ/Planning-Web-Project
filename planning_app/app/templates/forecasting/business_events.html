@@ -1,0 +1,54 @@
+{% extends "forecasting/_base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block tool_page_header %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom pt-2 pb-2 mb-3">
+  <h1 class="h3 mb-0">Business events</h1>
+  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.experiment_tuning', extract_id=extract_id) }}">Back to tuning</a>
+</div>
+{% endblock %}
+{% block content %}
+<div class="container-fluid pb-4">
+  <div class="alert alert-warning">Historical coverage is unknown. No event recorded does not prove that none occurred. Only include dates and details appropriate for users with planning access.</div>
+  {% if can_manage %}
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">{{ 'Replace event' if editing else 'Add business event' }}</h2>
+    <p class="small text-muted">Edits create a new version and retain the prior record. Events use inclusive dates. Known-from is optional and should be supported by business evidence; it does not prove historical availability.</p>
+    <form method="post" action="{{ url_for('forecasting.business_event_save') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      {% if editing %}<input type="hidden" name="edit_id" value="{{ editing.id }}">{% endif %}
+      <div class="row g-2">
+        <div class="col-md-4"><label class="form-label" for="name">Name</label><input class="form-control" id="name" name="name" maxlength="120" required value="{{ editing.name if editing else '' }}"></div>
+        <div class="col-md-3"><label class="form-label" for="event_type">Type</label><select class="form-select" id="event_type" name="event_type">{% for key, label in types.items() %}<option value="{{ key }}"{% if editing and editing.event_type == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+        <div class="col-md-3"><label class="form-label" for="scope">Scope</label><select class="form-select" id="scope" name="scope">{% for key, label in scopes.items() %}<option value="{{ key }}"{% if editing and editing.scope == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+        <div class="col-md-2"><label class="form-label" for="known_from">Known from</label><input class="form-control" type="date" id="known_from" name="known_from" value="{{ editing.known_from.isoformat() if editing and editing.known_from else '' }}"></div>
+        <div class="col-md-3"><label class="form-label" for="start_date">Start</label><input class="form-control" type="date" id="start_date" name="start_date" required value="{{ editing.start_date.isoformat() if editing else '' }}"></div>
+        <div class="col-md-3"><label class="form-label" for="end_date">End</label><input class="form-control" type="date" id="end_date" name="end_date" required value="{{ editing.end_date.isoformat() if editing else '' }}"></div>
+        {% for scope, label in [('customer','Customer'), ('planning_group','Planning group'), ('epicor_group','Epicor group')] %}
+        <div class="col-md-4"><label class="form-label" for="{{ scope }}_key">{{ label }} (when selected as scope)</label><select class="form-select" id="{{ scope }}_key" name="{{ scope }}_key"><option value="">Choose {{ label | lower }}</option>{% for key, value in options[scope].items() %}<option value="{{ key }}"{% if editing and editing.scope == scope and editing.scope_key == key %} selected{% endif %}>{{ value }}</option>{% endfor %}</select></div>
+        {% endfor %}
+      </div>
+      <button class="btn btn-primary btn-sm mt-3" type="submit">{{ 'Save new version' if editing else 'Add event' }}</button>
+      {% if editing %}<a class="btn btn-sm btn-outline-secondary mt-3" href="{{ url_for('forecasting.business_events') }}">Cancel</a>{% endif %}
+    </form>
+  </div></section>
+  {% endif %}
+  <section class="card"><div class="card-body">
+    <h2 class="h5">Event history</h2>
+    <div class="table-responsive"><table class="table table-sm table-striped">
+      <thead><tr><th>Event</th><th>Type</th><th>Dates</th><th>Scope</th><th>Known from</th><th>Recorded UTC</th><th>Status</th>{% if can_manage %}<th>Actions</th>{% endif %}</tr></thead>
+      <tbody>{% for event in events %}<tr>
+        <th>{{ event.name }}</th><td>{{ types[event.event_type] }}</td>
+        <td>{{ event.start_date | uk_date }}–{{ event.end_date | uk_date }}</td>
+        <td>{{ scopes[event.scope] }}{% if event.scope_label %}: {{ event.scope_label }}{% endif %}</td>
+        <td>{{ event.known_from | uk_date if event.known_from else 'Unknown' }}</td>
+        <td>{{ event.created_at | utcfmt('uk-datetime') }}</td>
+        <td>{{ 'Retired/replaced' if event.retired_at else 'Active' }}{% if event.supersedes_id %} (replaces #{{ event.supersedes_id }}){% endif %}</td>
+        {% if can_manage %}<td>{% if not event.retired_at %}
+          <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.business_events', edit=event.id, extract_id=extract_id) }}">Edit</a>
+          <form method="post" action="{{ url_for('forecasting.business_event_retire', event_id=event.id) }}" class="d-inline"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-danger" type="submit">Retire</button></form>
+        {% endif %}</td>{% endif %}
+      </tr>{% else %}<tr><td colspan="8">No events recorded.</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </div></section>
+</div>
+{% endblock %}

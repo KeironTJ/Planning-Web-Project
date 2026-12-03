@@ -1,0 +1,79 @@
+{% extends "forecasting/_base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block tool_page_header %}<h1 class="h3 mb-3">{{ title }}</h1>{% endblock %}
+{% block content %}
+<div class="container-fluid pb-4">
+  {% include "forecasting/_analysis_nav.html" %}
+  <div class="alert alert-warning">Descriptive review of one saved capture, not a causal estimate or customer-level forecast. Dates and customer sets are user-supplied context, not independently verified. Existing training data and runs are unchanged.</div>
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">Compare customer demand around business changes</h2>
+    <form method="get">
+      <div class="row g-2">
+        {% for key, label in [('a','A'), ('b','B')] %}
+        <div class="col-md-6"><label class="form-label" for="label_{{ key }}">Set {{ label }} label</label><input class="form-control mb-2" name="label_{{ key }}" id="label_{{ key }}" maxlength="80" required value="{{ controls['label_' + key] }}">
+          <label class="form-label" for="customer_{{ key }}">Captured customer IDs (select one or more)</label>
+          <select class="form-select" name="customer_{{ key }}" id="customer_{{ key }}" multiple size="5" required>{% for identity, label in choices.items() %}<option value="{{ identity }}"{% if identity in controls['customer_' + key] %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+        </div>
+        {% endfor %}
+        {% for key, label in [('start','Review start'), ('change','First change effective from'), ('exit_date','Second change / exit effective from'), ('end','Review end (inclusive)')] %}
+        <div class="col-md-3"><label class="form-label" for="{{ key }}">{{ label }}</label><input type="date" class="form-control" id="{{ key }}" name="{{ key }}" value="{{ controls[key] }}" required></div>
+        {% endfor %}
+        {% if runs %}<div class="col-md-6"><label class="form-label" for="run_id">Saved rolling run for shutdown coverage</label><select class="form-select" name="run_id" id="run_id">{% for item in runs %}<option value="{{ item.id }}"{% if run and item.id == run.id %} selected{% endif %}>Run {{ item.id }}</option>{% endfor %}</select></div>{% endif %}
+      </div>
+      <p class="small text-muted mt-2">Uses captured customer IDs, not current Planning membership. Weeks spanning either change date or review boundary are excluded from averages. The remaining-customer series excludes A, B and unattributed releases. Bookmark the resulting URL to reopen these selections.</p>
+      <button class="btn btn-primary btn-sm" type="submit">Review customer changes</button>
+    </form>
+  </div></section>
+  {% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+  {% if review %}
+  {% set columns = [('a',controls.label_a), ('b',controls.label_b), ('other','Other assigned customers'), ('unattributed','Unattributed'), ('company','Company total')] %}
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">Average weekly recorded net GBP</h2>
+    <p class="small text-muted">Only complete observed, unflagged, non-boundary weeks. Different periods have different lengths and seasons; percentage changes are descriptive, not an estimate of the transfer's causal impact. A positive before-period average is required for a percentage comparison.</p>
+    <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Period</th><th>Weeks</th>{% for key, label in columns %}<th>{{ label }}</th>{% endfor %}</tr></thead><tbody>
+      {% for segment in review.segments %}<tr><th>{{ segment.label }}</th><td>{{ segment.weeks }}</td>{% for key, label in columns %}<td>{{ '{:,.2f}'.format(segment.averages[key]) if segment.averages[key] is not none else 'Unavailable' }}{% if segment.changes[key] is not none %}<br><span class="small text-muted">{{ '{:+.1f}%'.format(segment.changes[key]) }} vs before</span>{% endif %}</td>{% endfor %}</tr>{% endfor %}
+    </tbody></table></div>
+    <p class="small text-warning">A zero customer contribution means no included value was attributed to that set in an observed company week. It does not independently confirm complete customer coverage or genuinely zero demand. Entirely unobserved weeks remain unavailable, never zero-filled.</p>
+  </div></section>
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">Weekly customer contributions</h2>
+    <p class="small"><span class="text-primary">{{ controls.label_a }}</span> &middot; <span class="text-success">{{ controls.label_b }}</span> &middot; <span class="text-secondary">Other assigned customers</span>. Gaps and boundary/flagged weeks are not connected.</p>
+    <svg class="w-100 d-block" viewBox="0 0 760 215" role="img" aria-label="Weekly recorded customer contributions">
+      <path d="M65 35H725M65 175H725" stroke="currentColor" opacity=".2"/>
+      <g fill="currentColor" font-size="10"><text x="60" y="38" text-anchor="end">{{ '{:,.0f}'.format(high) }}</text><text x="60" y="178" text-anchor="end">{{ '{:,.0f}'.format(low) }}</text><text x="65" y="200">{{ controls.start | uk_date }}</text><text x="725" y="200" text-anchor="end">{{ controls.end | uk_date }}</text></g>
+      {% for point in chart %}{% for key, colour in [('a','text-primary'), ('b','text-success'), ('other','text-secondary')] %}{% if key in point.ys %}
+      {% set index = point.index %}
+      {% if index > 0 and key in chart[index-1].ys %}<line class="{{ colour }}" x1="{{ chart[index-1].x }}" y1="{{ chart[index-1].ys[key] }}" x2="{{ point.x }}" y2="{{ point.ys[key] }}" stroke="currentColor" opacity=".55"/>{% endif %}
+      <circle class="{{ colour }}" cx="{{ point.x }}" cy="{{ point.ys[key] }}" r="3" fill="currentColor"><title>{{ point.week.start | uk_date }}: {{ '{:,.2f}'.format(point[key]) }} GBP</title></circle>
+      {% endif %}{% endfor %}{% endfor %}
+    </svg>
+    <details><summary>Weekly values and coverage</summary><div class="table-responsive"><table class="table table-sm">
+      <thead><tr><th>Week starting</th><th>Status</th>{% for key, label in columns %}<th>{{ label }} GBP</th>{% endfor %}</tr></thead><tbody>
+      {% for item in review.weekly %}<tr><th><a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=item.week.number, year=item.year) }}">{{ item.week.start | uk_date }}</a></th><td>{% if item.week.partial %}Partial capture{% elif item.week.net_gbp is none %}Unavailable (not zero){% elif item.week.exceptions %}Quality flagged{% elif item.boundary %}Change-boundary week{% elif not item.eligible %}Review boundary{% else %}{{ item.segment }}{% endif %}</td>{% for key, label in columns %}<td>{{ '{:,.2f}'.format(item[key]) if item[key] is not none else 'Unavailable' }}</td>{% endfor %}</tr>{% endfor %}
+      </tbody></table></div></details>
+  </div></section>
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">Shutdown coverage and scoring gaps{% if run %} &middot; run {{ run.id }}{% endif %}</h2>
+    <p class="small text-muted">Uses the selected run's saved calendar and full evaluation period, independently of the customer-review date range. Overlap includes any event scope and is not necessarily a company-wide closure. Source rows count raw captured rows by order date, including assemblies and voids, not distinct releases.</p>
+    {% if not run %}<p>Complete a rolling run to inspect its saved shutdown coverage.</p>{% else %}
+    <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Week starting</th><th>Source rows</th><th>Observed releases</th><th>Weekly actual</th><th>Scored?</th><th>Saved exclusion</th></tr></thead><tbody>
+      {% for item in review.gaps %}<tr><th>{{ item.week.start | uk_date }}</th><td>{{ item.source_rows }}</td><td>{{ item.week.releases }}</td><td>{{ 'Unavailable' if item.company is none else 'Quality flagged' if item.week.exceptions else 'Observed' }}</td><td>{{ 'Yes' if item.scored else 'No' }}</td><td>{{ item.reasons | join('; ') if item.reasons else 'Eligible in the saved comparison' }}</td></tr>{% else %}<tr><td colspan="6">No recorded shutdown overlaps in this run's evaluation period.</td></tr>{% endfor %}
+    </tbody></table></div>
+    {% endif %}
+    <p class="small text-warning">No source rows does not distinguish genuine zero intake from an incomplete source. Verify the original order-date query and an independent count/value report before recording zeroes. A missing week also prevents later origins using four consecutive actual lags; later actuals can exist while their forecast origin remains ineligible.</p>
+    <p class="small">Bank holidays may explain changes in intake, but do not prove source completeness. Confirm the relevant business/customer holiday calendar before testing holiday or working-day features. No bank-holiday adjustments are applied by this review.</p>
+  </div></section>
+  {% if can_manage %}
+  <section class="card"><div class="card-body">
+    <h2 class="h5">Preserve the review context</h2>
+    <form method="post" action="{{ url_for('forecasting.data_extract_note', extract_id=extract.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">
+      <label class="form-label" for="body">Extract note (edit to add supporting evidence)</label>
+      <textarea class="form-control mb-2" name="body" id="body" rows="4" required>Customer-change review, user-supplied context (not independently verified): {{ controls.label_a }} IDs {{ controls.customer_a | join(', ') }}; {{ controls.label_b }} IDs {{ controls.customer_b | join(', ') }}. First change effective {{ controls.change }}; second change / exit effective {{ controls.exit_date }}. Review {{ controls.start }} to {{ controls.end }}{% if run %}; shutdown coverage from run {{ run.id }}{% endif %}. Review link: {{ request.url }}</textarea>
+      <button class="btn btn-sm btn-outline-primary" type="submit">Save as extract note</button>
+    </form>
+  </div></section>
+  {% endif %}
+  {% endif %}
+</div>
+{% endblock %}

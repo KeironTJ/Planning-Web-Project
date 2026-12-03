@@ -1,0 +1,63 @@
+{% set names = dict(configurable_models, previous_week='Previous week', four_week_mean='Four-week average', seasonal_naive='Same financial week last year', customer_sum='Top five + remainder (sum)') %}
+<section class="card mb-3"><div class="card-body">
+  <h2 class="h5">Run {{ run.id }} &middot; rolling evaluation</h2>
+  <p>Training from {{ result.settings.training_start | uk_date }}; tuning origins from {{ result.settings.tuning_start | uk_date }}.
+    Evaluation {{ result.settings.evaluation_start | uk_date }}–{{ result.settings.evaluation_end | uk_date }}.
+    {{ result.settings.window | capitalize }} training{% if result.settings.window == 'fixed' %} ({{ result.settings.window_weeks }} weeks){% endif %};
+    horizon {{ result.settings.horizon }} weeks; retrain every {{ result.settings.retrain_every }} weeks.
+    Company-model selection metric: {{ result.settings.metric | upper }}. Fit upper bound: {{ result.fit_upper_bound }} / {{ result.settings.fit_budget }}.</p>
+  <ul class="small text-warning">{% for warning in result.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
+  <details><summary>Saved settings, event snapshot and provenance</summary>
+    <pre class="small">{{ result.settings | tojson(indent=2) }}</pre>
+    <p>Event features: {{ result.event_types | join(', ') if result.event_types else 'Off' }}.</p>
+    <ul class="small">{% for event in result.events %}<li>{{ event.name }} ({{ event.event_type }}, {{ event.scope }}{% if event.scope_label %}: {{ event.scope_label }}{% endif %}): {{ event.start | uk_date }}–{{ event.end | uk_date }}; known from {{ event.known_from | uk_date if event.known_from else 'unknown' }}; recorded {{ event.created_at }} UTC.</li>{% else %}<li>No active events recorded when requested.</li>{% endfor %}</ul>
+    <p class="small">Extract SHA-256: <code class="text-break">{{ run.extract_hash }}</code><br>{{ result.analysis_rules }} &middot; Python {{ result.python }} &middot; scikit-learn {{ result.scikit_learn }} &middot; statsmodels {{ result.statsmodels }}</p>
+    <ul class="small">{% for name, digest in result.code_sha256.items() %}<li>{{ name }}: <code class="text-break">{{ digest }}</code></li>{% endfor %}</ul>
+  </details>
+  <details><summary>Excluded origins/targets ({{ result.excluded | length }})</summary><ul class="small">{% for item in result.excluded %}<li>Origin {{ item.origin }}{% if item.target %}, target {{ item.target }}{% endif %}: {{ item.reason }}</li>{% else %}<li>None.</li>{% endfor %}</ul></details>
+  {% if result.errors %}<div class="alert alert-danger mt-2">Some comparisons or forecasts failed. Failed comparison variants are omitted across all years, never scored on a favourable partial period.<ul>{% for item in result.errors %}<li>{{ item.year }} {{ names.get(item.model, item.model) }} {{ item.variant }}: {{ item.error }}</li>{% endfor %}</ul></div>{% endif %}
+</div></section>
+{% if result.get('customer_forecasting') %}
+{% include "forecasting/_customer_forecast_results.html" %}
+{% endif %}
+{% for group in result.groups + ['Forecast lead times'] %}
+<section class="card mb-3"><div class="card-body">
+  <h2 class="h5">{{ group }}</h2>
+  {% if group == 'Recorded shutdown' %}<p class="small text-muted">Overlap with any recorded shutdown scope. This is not a verified company-wide closure classification.</p>{% endif %}
+  {% if group == 'No shutdown recorded' %}<p class="small text-muted">No overlapping entry in this snapshot, not confirmed ordinary trading.</p>{% endif %}
+  <div class="table-responsive"><table class="table table-sm table-striped">
+    <thead><tr><th>Method</th><th>Variant</th>{% if group == 'Forecast lead times' %}<th>Lead</th>{% endif %}<th>Pairs</th><th>Unique weeks</th><th>WAPE</th><th>MAE GBP</th><th>Bias GBP</th></tr></thead>
+    <tbody>{% for row in result.scores if row.group == group or (group == 'Forecast lead times' and row.group.startswith('Lead ')) %}<tr>
+      <th>{{ names.get(row.model, row.model) }}</th><td>{{ row.variant }}</td>{% if group == 'Forecast lead times' %}<td>{{ row.group }}</td>{% endif %}
+      <td>{{ row.pairs }}</td><td>{{ row.weeks }}</td>
+      <td>{{ '{:.2f}%'.format(row.wape | float) if row.wape is not none else 'Unavailable' }}</td>
+      <td>{{ '{:,.2f}'.format(row.mae | float) if row.mae is not none else 'Unavailable' }}</td>
+      <td>{{ '{:+,.2f}'.format(row.bias | float) if row.bias is not none else 'Unavailable' }}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+</div></section>
+{% endfor %}
+<section class="card mb-3"><div class="card-body">
+  <h2 class="h5">Parameter selection by evaluation year</h2>
+  <p class="small text-muted">Each year's settings are selected only on earlier tuning forecast blocks. Configured default and selected variants are then evaluated on identical later targets. Positive bias means overforecast.</p>
+  {% for selection in result.selections %}
+  <details class="mb-2"><summary>{{ selection.year }} &middot; {{ names[selection.model] }} &middot; selected {{ selection.selected }}</summary>
+    <p class="small">Tuning origins from {{ selection.tuning_first | uk_date }}; last tuning block ends {{ selection.tuning_last | uk_date }}.</p>
+    <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Settings</th><th>Pairs</th><th>WAPE</th><th>MAE GBP</th></tr></thead><tbody>
+      {% for candidate in selection.candidates %}<tr><td><code>{{ candidate.settings }}</code></td>{% if candidate.error %}<td colspan="3">Failed: {{ candidate.error }}</td>{% else %}<td>{{ candidate.pairs }}</td><td>{{ '{:.2f}%'.format(candidate.wape | float) if candidate.wape is not none else 'Unavailable' }}</td><td>{{ '{:,.2f}'.format(candidate.mae | float) }}</td>{% endif %}</tr>{% endfor %}
+    </tbody></table></div>
+  </details>
+  {% endfor %}
+</div></section>
+<section class="card mb-3"><div class="card-body">
+  <h2 class="h5">Next development forecasts</h2>
+  <p class="small text-muted">Uses the latest evaluation fold's selected settings, refitted on usable history before the first forecast week. Later lags use predictions. Whole financial weeks, including any week partial at capture; no partial actuals are used. Shutdowns are features only for the event-aware model, never forced zeroes.</p>
+  <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Week starting</th><th>Recorded shutdown overlap</th>{% for model in result.forecasts[0].predictions %}<th>{{ names[model] }} GBP</th>{% endfor %}</tr></thead>
+    <tbody>{% for row in result.forecasts %}<tr><th>{{ row.week_start | uk_date }}</th><td>{{ 'Yes' if row.shutdown else 'None recorded' }}</td>{% for model, value in row.predictions.items() %}<td>{{ '{:,.2f}'.format(value | float) }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table></div>
+  <details><summary>Saved origin-target predictions</summary>
+    <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Method</th><th>Variant</th><th>Origin</th><th>Target</th><th>Lead</th><th>Actual GBP</th><th>Prediction GBP</th></tr></thead><tbody>
+      {% for row in result.predictions %}<tr><td>{{ names[row.model] }}</td><td>{{ row.variant }}</td><td>{{ row.origin | uk_date }}</td><td>{{ row.target | uk_date }}</td><td>{{ row.lead }}</td><td>{{ '{:,.2f}'.format(row.actual | float) }}</td><td>{{ '{:,.2f}'.format(row.prediction | float) }}</td></tr>{% endfor %}
+    </tbody></table></div>
+  </details>
+</div></section>
