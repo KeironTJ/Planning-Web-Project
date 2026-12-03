@@ -86,6 +86,7 @@ class WeeklyIntake:
     outside_calendar: int
     mix: dict[str, dict[int, dict[MixKey, MixValue]]] = field(default_factory=dict)
     release_details: list[IntakeRelease] = field(default_factory=list)
+    mix_by_start: dict[str, dict[date, dict[MixKey, MixValue]]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -418,9 +419,10 @@ def explore_weekly_intake(
 
 def explore_intake_history(
     rows: Iterable[dict], captured_on: date, *, period: tuple[date, date] | None = None,
+    mix_axes: tuple[str, ...] = (),
 ) -> WeeklyIntake:
-    """Keep gaps from the first observed financial year through capture."""
-    return _explore_intake(rows, captured_on, year=None, period=period)
+    """Keep gaps through capture; use mix_by_start for cross-year contributions."""
+    return _explore_intake(rows, captured_on, year=None, period=period, mix_axes=mix_axes)
 
 
 def release_order_date(observations: Sequence[tuple[date | None, bool]]) -> date | None:
@@ -456,6 +458,7 @@ def _explore_intake(
     included_orders: defaultdict[date, set] = defaultdict(set)
     mix_fields = sorted({name for axis in mix_axes for name in MIX_AXES[axis]})
     mix: dict[str, dict[int, dict[MixKey, MixValue]]] = {axis: {} for axis in mix_axes}
+    mix_by_start: dict[str, dict[date, dict[MixKey, MixValue]]] = {axis: {} for axis in mix_axes}
     groups: defaultdict[tuple, list[tuple[object, bool, object, object, dict[str, str]]]] = defaultdict(list)
     issues: Counter[str] = Counter()
     outside_calendar = 0
@@ -533,6 +536,9 @@ def _explore_intake(
                 value = by_week.setdefault(week.number, {}).setdefault(bucket, MixValue())
                 value.releases += 1
                 value.gbp += amount
+                dated_value = mix_by_start[axis].setdefault(start, {}).setdefault(bucket, MixValue())
+                dated_value.releases += 1
+                dated_value.gbp += amount
 
     finish = min(upper, captured_on)
     if lower is None:
@@ -546,4 +552,4 @@ def _explore_intake(
     while start <= finish:
         weeks.append(weeks_by_start.get(start) or make_week(start))
         start += WEEK
-    return WeeklyIntake(weeks, issues, outside_calendar, mix, release_details)
+    return WeeklyIntake(weeks, issues, outside_calendar, mix, release_details, mix_by_start)

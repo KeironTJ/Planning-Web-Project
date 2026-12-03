@@ -5,6 +5,35 @@ from datetime import date, datetime, timezone
 from app.extensions import db
 
 
+class ForecastBusinessEvent(db.Model):
+    """Versioned business event for forecasting experiments."""
+
+    __tablename__ = "forecast_business_events"
+    __table_args__ = (
+        db.CheckConstraint("event_type IN ('shutdown', 'promotion')", name="ck_forecast_event_type"),
+        db.CheckConstraint(
+            "scope IN ('all', 'customer', 'planning_group', 'epicor_group')",
+            name="ck_forecast_event_scope",
+        ),
+        db.CheckConstraint("start_date <= end_date", name="ck_forecast_event_dates"),
+    )
+
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(120), nullable=False)
+    event_type = db.Column(db.String(20), nullable=False)
+    start_date = db.Column(db.Date, nullable=False)
+    end_date = db.Column(db.Date, nullable=False)
+    scope = db.Column(db.String(20), nullable=False)
+    scope_key = db.Column(db.String(100), nullable=True)
+    scope_label = db.Column(db.String(255), nullable=True)
+    known_from = db.Column(db.Date, nullable=True)
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc))
+    created_by_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"))
+    retired_at = db.Column(db.DateTime(timezone=True))
+    retired_by_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"))
+    supersedes_id = db.Column(db.Integer, db.ForeignKey("forecast_business_events.id", ondelete="RESTRICT"))
+
+
 class ModelCategory(db.Model):
     """User-managed descriptive group, with no built-in forecasting behaviour."""
 

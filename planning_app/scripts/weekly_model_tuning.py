@@ -1,0 +1,373 @@
+"""Time-ordered development tuning and recursive weekly forecasts."""
+
+import math
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal
+
+import numpy as np
+from sklearn.ensemble import GradientBoostingRegressor
+from sklearn.linear_model import LinearRegression
+from statsmodels.tsa.arima.model import ARIMA
+
+from app.forecasting.weekly_intake import IntakeWeek, financial_year, financial_year_start, score_forecasts
+from scripts.weekly_model_comparison import BOOSTING_SETTINGS, LOOKBACK, MIN_TRAINING_ROWS
+
+
+VALIDATION_START = date(2025, 1, 6)
+TEST_START = date(2026, 7, 6)
+FORECAST_START = date(2026, 11, 30)
+FORECAST_END = date(2026, 12, 28)
+
+MODELS = {
+    "regression": "Linear regression",
+    "arima": "ARIMA",
+    "gradient_boosting": "Gradient boosting",
+    "gradient_boosting_week": "Gradient boosting + financial week",
+    "gradient_boosting_seasonal": "Gradient boosting + seasonal cycle",
+    "gradient_boosting_events": "Gradient boosting + business events",
+}
+
+BOOSTING_CANDIDATES = (
+    BOOSTING_SETTINGS,
+    {**BOOSTING_SETTINGS, "n_estimators": 100},
+    {**BOOSTING_SETTINGS, "max_depth": 1},
+    {**BOOSTING_SETTINGS, "min_samples_leaf": 6},
+    {**BOOSTING_SETTINGS, "learning_rate": 0.1},
+)
+CANDIDATES = {
+    "regression": ({"fit_intercept": True}, {"fit_intercept": False}),
+    "arima": (
+        {"order": (1, 1, 0), "trend": "n"},
+        {"order": (0, 1, 1), "trend": "n"},
+        {"order": (1, 1, 1), "trend": "n"},
+    ),
+    "gradient_boosting": BOOSTING_CANDIDATES,
+    "gradient_boosting_week": BOOSTING_CANDIDATES,
+    "gradient_boosting_seasonal": BOOSTING_CANDIDATES,
+    "gradient_boosting_events": BOOSTING_CANDIDATES,
+}
+
+
+@dataclass(frozen=True)
+class TrainingData:
+    features: list[list[float]]
+    targets: list[float]
+    target_weeks: list[int]
+    target_starts: list[date]
+    series: list[float]
+    scale: float
+    last_four: list[float]
+    events: tuple[dict, ...] = ()
+    event_types: frozenset[str] = frozenset()
+    event_rows: list[list[float]] | None = None
+
+
+def _usable(week: IntakeWeek) -> bool:
+    return not week.partial and week.net_gbp is not None and not week.exceptions
+
+
+def _training_data(
+    weeks: list[IntakeWeek], target_start: date, events: tuple[dict, ...] = (),
+    event_types: frozenset[str] = frozenset(),
+) -> TrainingData | None:
+    by_start = {week.start: week for week in weeks if week.start < target_start}
+    starts = [target_start - timedelta(weeks=i) for i in range(LOOKBACK, 0, -1)]
+    if any(start not in by_start or not _usable(by_start[start]) for start in starts):
+        return None
+
+    def value(week: IntakeWeek) -> float:
+        if week.net_gbp is None:
+            raise ValueError(f"Week {week.start} has no usable value.")
+        return float(week.net_gbp)
+
+    features, targets, target_weeks, target_starts = [], [], [], []
+    for week in weeks:
+        if week.start >= target_start:
+            break
+        window = [week.start - timedelta(weeks=i) for i in range(LOOKBACK, -1, -1)]
+        if all(start in by_start and _usable(by_start[start]) for start in window):
+            features.append([value(by_start[start]) for start in window[:-1]])
+            targets.append(value(week))
+            target_weeks.append(week.number)
+            target_starts.append(week.start)
+    if len(targets) < MIN_TRAINING_ROWS:
+        return None
+    prior = [week for week in weeks if week.start < target_start and _usable(week)]
+    scale = max([abs(value(week)) for week in prior] + [1.0])
+    first = weeks[0].start
+    series = [
+        value(by_start[start]) / scale if start in by_start and _usable(by_start[start]) else float("nan")
+        for start in (first + timedelta(weeks=i) for i in range((target_start - first).days // 7))
+    ]
+    return TrainingData(
+        features, targets, target_weeks, target_starts, series, scale,
+        [value(by_start[start]) for start in starts], events, event_types,
+        [_event_features(start, events, event_types) for start in target_starts] if event_types else None,
+    )
+
+
+def _seasonal_features(start: date) -> list[float]:
+    year = financial_year(start)
+    year_start = financial_year_start(year)
+    weeks_in_year = (financial_year_start(year + 1) - year_start).days // 7
+    phase = 2 * math.pi * ((start - year_start).days // 7) / weeks_in_year
+    return [math.sin(phase), math.cos(phase)]
+
+
+def _event_features(start: date, events: tuple[dict, ...], event_types: frozenset[str]) -> list[float]:
+    """Counts of overlapping recorded events and event-days, separately by type and scope."""
+    end = start + timedelta(days=6)
+    values = []
+    for event_type in ("shutdown", "promotion"):
+        for scope in ("all", "customer", "planning_group", "epicor_group"):
+            matches = [
+                event for event in events
+                if event_type in event_types and event["event_type"] == event_type and event["scope"] == scope
+                and date.fromisoformat(event["start"]) <= end and date.fromisoformat(event["end"]) >= start
+            ]
+            values.extend([
+                float(len(matches)),
+                float(sum(
+                    (min(end, date.fromisoformat(event["end"])) -
+                     max(start, date.fromisoformat(event["start"]))).days + 1
+                    for event in matches
+                )),
+            ])
+    return values
+
+
+def _fit(model: str, params: dict, data: TrainingData):
+    if model == "regression":
+        return LinearRegression(**params).fit([[row[-1]] for row in data.features], data.targets)
+    if model == "arima":
+        fitted = ARIMA(data.series, **params).fit(method_kwargs={"method": "powell", "maxiter": 500})
+        if not fitted.mle_retvals.get("converged", False):
+            raise RuntimeError("ARIMA did not converge.")
+        return fitted
+    features = data.features
+    if model == "gradient_boosting_week":
+        features = [row + [week] for row, week in zip(features, data.target_weeks)]
+    elif model == "gradient_boosting_seasonal":
+        features = [row + _seasonal_features(start) for row, start in zip(features, data.target_starts)]
+    elif model == "gradient_boosting_events":
+        event_rows = data.event_rows
+        if event_rows is None:
+            event_rows = [_event_features(start, data.events, data.event_types) for start in data.target_starts]
+        features = [
+            row + _seasonal_features(start) + event_row
+            for row, start, event_row in zip(features, data.target_starts, event_rows)
+        ]
+    return GradientBoostingRegressor(**params).fit(features, data.targets)
+
+
+def _predict(model: str, fitted, data: TrainingData, start: date) -> float:
+    if model == "arima":
+        prediction = float(fitted.forecast(steps=1)[0]) * data.scale
+    else:
+        features = [data.last_four[-1]] if model == "regression" else data.last_four[:]
+        if model == "gradient_boosting_week":
+            year = financial_year(start)
+            features.append((start - financial_year_start(year)).days // 7 + 1)
+        elif model == "gradient_boosting_seasonal":
+            features.extend(_seasonal_features(start))
+        elif model == "gradient_boosting_events":
+            features.extend(_seasonal_features(start) + _event_features(start, data.events, data.event_types))
+        prediction = float(fitted.predict([features])[0])
+    if not math.isfinite(prediction):
+        raise ValueError("Model returned a non-finite forecast.")
+    return prediction
+
+
+def _score(pairs: list[tuple[Decimal, Decimal]]) -> dict:
+    result = score_forecasts(pairs)
+    if result is None or result.wape is None:
+        raise ValueError("WAPE is unavailable for the selected target weeks.")
+    return {
+        "weeks": result.pairs, "wape": str(result.wape),
+        "mae": str(result.mae), "bias": str(result.bias),
+    }
+
+
+def _evaluate(model: str, params: dict, samples: list[tuple[IntakeWeek, TrainingData]]) -> dict:
+    pairs = []
+    for week, data in samples:
+        if week.net_gbp is None:
+            raise ValueError(f"Target week {week.start} is unavailable.")
+        try:
+            prediction = _predict(model, _fit(model, params, data), data, week.start)
+        except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
+            return {"error": f"{week.start}: {exc}"}
+        pairs.append((Decimal(str(prediction)), week.net_gbp))
+    return _score(pairs)
+
+
+def _recursive(model: str, params: dict, data: TrainingData, starts: list[date]) -> list[float]:
+    fitted = _fit(model, params, data)
+    if model == "arima":
+        predictions = [float(value) * data.scale for value in fitted.forecast(steps=len(starts))]
+    else:
+        last_four = data.last_four[:]
+        predictions = []
+        for start in starts:
+            current = TrainingData(
+                data.features, data.targets, data.target_weeks, data.target_starts,
+                data.series, data.scale, last_four, data.events, data.event_types, data.event_rows,
+            )
+            predicted = _predict(model, fitted, current, start)
+            predictions.append(predicted)
+            last_four = [*last_four[1:], predicted]
+    if not all(math.isfinite(value) for value in predictions):
+        raise ValueError(f"{MODELS[model]} returned a non-finite recursive forecast.")
+    return predictions
+
+
+def _year_end_backtest(weeks: list[IntakeWeek]) -> dict:
+    by_start = {week.start: week for week in weeks}
+    pairs: dict[str, list[tuple[Decimal, Decimal]]] = {
+        "Previous week": [], "Four-week average": [], MODELS["gradient_boosting"]: [],
+        MODELS["gradient_boosting_week"]: [], MODELS["gradient_boosting_seasonal"]: [],
+    }
+    excluded = []
+    for year in range(2022, 2026):
+        december = date(year, 12, 1)
+        first = december - timedelta(days=december.weekday())
+        starts = [first + timedelta(weeks=i) for i in range(5)]
+        data = _training_data(weeks, first)
+        if data is None:
+            excluded.append(f"{year}: insufficient complete prior history")
+            continue
+        previous = [data.last_four[-1]] * len(starts)
+        history = data.last_four[:]
+        average = []
+        for _ in starts:
+            value = sum(history) / LOOKBACK
+            average.append(value)
+            history = [*history[1:], value]
+        forecasts = {"Previous week": previous, "Four-week average": average}
+        for model in ("gradient_boosting", "gradient_boosting_week", "gradient_boosting_seasonal"):
+            forecasts[MODELS[model]] = _recursive(model, CANDIDATES[model][0], data, starts)
+        for i, start in enumerate(starts):
+            week = by_start.get(start)
+            if week is None or not _usable(week) or week.net_gbp is None:
+                excluded.append(f"{start.isoformat()}: actual unavailable or flagged")
+                continue
+            for label, values in forecasts.items():
+                pairs[label].append((Decimal(str(values[i])), week.net_gbp))
+    return {
+        "scores": [{"model": label, **_score(values)} for label, values in pairs.items()] if pairs["Previous week"] else [],
+        "excluded": excluded,
+    }
+
+
+def tune_and_forecast(
+    weeks: list[IntakeWeek], captured_on: date,
+    shutdown_periods: tuple[tuple[date, date], ...] = (),
+    *, events: tuple[dict, ...] = (), event_types: frozenset[str] = frozenset(),
+) -> dict:
+    """Tune before July, compare on July-November, then forecast five weeks."""
+    if captured_on != date(2026, 12, 1):
+        raise ValueError("This December experiment requires an extract captured on 1 December 2026.")
+    if not weeks or any(later.start <= earlier.start for earlier, later in zip(weeks, weeks[1:])):
+        raise ValueError("Completed extract weeks must be in strictly chronological order.")
+    if any(week.start.weekday() != 0 for week in weeks):
+        raise ValueError("Experiment week starts must be Mondays.")
+    if any(start > end for start, end in shutdown_periods):
+        raise ValueError("A shutdown start date must not be after its end date.")
+    if not event_types.issubset({"shutdown", "promotion"}):
+        raise ValueError("Choose valid business event features.")
+    if weeks[-1].start != FORECAST_START - timedelta(weeks=1):
+        raise ValueError("The extract does not cover the last completed week before the forecast.")
+
+    validation, test = [], []
+    excluded = []
+    for week in weeks:
+        if not VALIDATION_START <= week.start < FORECAST_START:
+            continue
+        data = _training_data(weeks, week.start, events, event_types) if _usable(week) else None
+        if data is None:
+            excluded.append(week.start.isoformat())
+            continue
+        (validation if week.start < TEST_START else test).append((week, data))
+    if not validation or not test:
+        raise ValueError("Not enough usable weeks for both tuning and the reserved comparison.")
+    forecast_data = _training_data(weeks, FORECAST_START, events, event_types)
+    if forecast_data is None:
+        raise ValueError("The forecast needs four consecutive complete, unflagged prior weeks and sufficient training.")
+
+    if event_types:
+        for event_type in event_types:
+            if not any(
+                any(_event_features(start, events, frozenset({event_type})))
+                for start in forecast_data.target_starts if start < TEST_START
+            ):
+                raise ValueError(
+                    f"No recorded {event_type} overlaps usable pre-July 2026 training rows. "
+                    "Add historical events or switch off this feature."
+                )
+    models = {key: label for key, label in MODELS.items() if key != "gradient_boosting_events" or event_types}
+    selected = {}
+    candidates = []
+    tests = []
+    for model, label in models.items():
+        results = []
+        for params in CANDIDATES[model]:
+            score = _evaluate(model, params, validation)
+            entry = {"settings": params, **score}
+            results.append(entry)
+        eligible = [entry for entry in results if "error" not in entry]
+        if not eligible:
+            details = "; ".join(entry["error"] for entry in results)
+            raise ValueError(f"No {label} candidate completed validation: {details}")
+        winner = min(eligible, key=lambda entry: Decimal(entry["wape"]))
+        selected[model] = winner["settings"]
+        candidates.append({"model": label, "results": results, "selected": winner["settings"]})
+        default = CANDIDATES[model][0]
+        for variant, params in (("Default", default), ("Tuned", winner["settings"])):
+            tests.append({"model": label, "variant": variant, "settings": params, **_evaluate(model, params, test)})
+
+    for label, fn in (
+        ("Previous week", lambda data: data.last_four[-1]),
+        ("Four-week average", lambda data: sum(data.last_four) / LOOKBACK),
+    ):
+        tests.append({
+            "model": label, "variant": "Baseline",
+            **_score([(Decimal(str(fn(data))), week.net_gbp) for week, data in test if week.net_gbp is not None]),
+        })
+
+    starts = [
+        FORECAST_START + timedelta(weeks=i)
+        for i in range((FORECAST_END - FORECAST_START).days // 7 + 1)
+    ]
+    predictions = {
+        model: _recursive(model, selected[model], forecast_data, starts)
+        for model in models
+    }
+    return {
+        "validation_start": VALIDATION_START.isoformat(),
+        "validation_end": (TEST_START - timedelta(days=1)).isoformat(),
+        "test_start": TEST_START.isoformat(),
+        "test_end": (FORECAST_START - timedelta(days=1)).isoformat(),
+        "validation_weeks": len(validation), "test_weeks": len(test),
+        "excluded_weeks": excluded, "candidates": candidates, "test": tests,
+        "event_types": sorted(event_types), "events": list(events),
+        "shutdown_periods": [
+            {"start": start.isoformat(), "end": end.isoformat()} for start, end in shutdown_periods
+        ],
+        "year_end_backtest": _year_end_backtest(weeks),
+        "forecast_training_rows": len(forecast_data.targets),
+        "forecasts": [{
+            "week_start": start.isoformat(),
+            "week_end": (start + timedelta(days=6)).isoformat(),
+            "shutdown": any(start <= end and start + timedelta(days=6) >= begin
+                            for begin, end in shutdown_periods),
+            "events": [
+                {"name": event["name"], "event_type": event["event_type"], "scope": event["scope"],
+                 "scope_label": event["scope_label"]}
+                for event in events
+                if date.fromisoformat(event["start"]) <= start + timedelta(days=6)
+                and date.fromisoformat(event["end"]) >= start
+            ],
+            "predictions": {model: str(values[i]) for model, values in predictions.items()},
+        } for i, start in enumerate(starts)],
+    }
