@@ -1,30 +1,97 @@
-<div class="row g-2 mb-3">
-  {% for key, label in [('training_start','Earliest training date'), ('tuning_start','First tuning origin'), ('evaluation_start','Evaluation start'), ('evaluation_end','Evaluation end (inclusive)')] %}
-  <div class="col-md-3"><label class="form-label" for="{{ key }}">{{ label }}</label><input class="form-control" type="date" id="{{ key }}" name="{{ key }}" value="{{ controls[key] }}" required></div>
-  {% endfor %}
-  <div class="col-md-3"><label class="form-label" for="window">Training window</label><select class="form-select" id="window" name="window"><option value="expanding"{% if controls.window == 'expanding' %} selected{% endif %}>Expanding from earliest date</option><option value="fixed"{% if controls.window == 'fixed' %} selected{% endif %}>Fixed-length rolling window</option></select></div>
-  {% for key, label, low, high in [('window_weeks','Fixed window (weeks; ignored for expanding)',52,520), ('horizon','Forecast horizon (weeks)',1,13), ('retrain_every','Retrain every N weeks',1,13), ('fit_budget','Maximum model fits',1,10000)] %}
-  <div class="col-md-3"><label class="form-label" for="{{ key }}">{{ label }}</label><input class="form-control" type="number" id="{{ key }}" name="{{ key }}" min="{{ low }}" max="{{ high }}" value="{{ controls[key] }}" required></div>
-  {% endfor %}
-  <div class="col-md-3"><label class="form-label" for="metric">Company-model parameter-selection metric</label><select class="form-select" id="metric" name="metric"><option value="wape"{% if controls.metric == 'wape' %} selected{% endif %}>WAPE</option><option value="mae"{% if controls.metric == 'mae' %} selected{% endif %}>MAE</option></select></div>
+<div class="row g-3 mb-3">
+  <div class="col-md-4"><label class="form-label" for="name">Experiment name</label><input class="form-control" id="name" name="name" maxlength="120" value="{{ controls.name }}" placeholder="e.g. Does the previous week explain intake?"></div>
+  <div class="col-md-6"><label class="form-label" for="question">Business question</label><textarea class="form-control" id="question" name="question" rows="2" maxlength="1000" placeholder="What would change a planning decision?">{{ controls.question }}</textarea></div>
+  <div class="col-md-2"><label class="form-label" for="horizon">Horizon (weeks)</label><input class="form-control" type="number" id="horizon" name="horizon" min="1" max="13" value="{{ controls.horizon }}" required></div>
 </div>
-<p class="small text-muted">Origins start on the first Monday on/after the tuning date, spaced by the retraining interval. Horizons longer than that interval overlap; scores count forecast-origin/target pairs. Shorter horizons leave intentional gaps. The same-financial-week-last-year baseline must have an available prior actual inside the training window; week 53 is not substituted with week 52. This common eligibility can exclude additional targets.</p>
-<fieldset class="mb-3"><legend class="fs-6">Models and feature sets</legend>
-  {% for key, label in configurable_models.items() %}
-  <div class="form-check"><input class="form-check-input" type="checkbox" id="model_{{ key }}" name="models" value="{{ key }}"{% if key in controls.models %} checked{% endif %}><label class="form-check-label" for="model_{{ key }}">{{ label }}</label></div>
+<fieldset class="border rounded p-3 mb-3">
+  <legend class="fs-6 float-none w-auto px-1 mb-0">How to build the total</legend>
+  <input type="hidden" name="aggregation_controls" value="1">
+  <p class="small mb-2">Company-wide models are always compared. Optionally build the same company total from separate customer or group models.</p>
+  <div class="row g-3">
+    <div class="col-md-6">
+      <p class="small mb-2"><strong>Company-wide:</strong> learn directly from the total.</p>
+      {% for key, label in aggregation_levels.items() %}
+      <div class="form-check"><input class="form-check-input" type="checkbox" id="aggregate_{{ key }}" name="aggregation_levels" value="{{ key }}"{% if key in controls.aggregation_levels %} checked{% endif %}{% if key not in target_options %} disabled{% endif %}><label class="form-check-label" for="aggregate_{{ key }}">{{ label }} &rarr; sum{% if key not in target_options %} (not captured){% endif %}</label></div>
+      {% endfor %}
+    </div>
+    <div class="col-md-6">
+      <label class="form-label" for="segmentation_model">Model for customer/group components</label>
+      <select class="form-select" name="segmentation_model" id="segmentation_model">
+        {% for key, label in segmentation_models.items() %}<option value="{{ key }}"{% if (controls.segmentation_model or 'gradient_boosting_lag1') == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+      <p class="small text-muted mt-1 mb-0">Only used when a summed model is selected. Include the same company-wide model below for a fair comparison.</p>
+    </div>
+  </div>
+  <p class="small text-muted mt-2 mb-0">Identities are fixed using history before tuning. A remainder keeps new/unattributed value in the total. Customer models use the top 10 prior-known customers plus remainder by default (change in Advanced; 0 = every customer, often hundreds of models). Groups always use every captured group. Group labels are captured Epicor groups, not verified historical Planning memberships.</p>
+</fieldset>
+<fieldset class="mb-3">
+  <legend class="fs-6">Test the previous-week hypothesis</legend>
+  {% for key in primary_models %}
+  <div class="form-check"><input class="form-check-input" type="checkbox" id="model_{{ key }}" name="models" value="{{ key }}"{% if key in controls.models %} checked{% endif %}><label class="form-check-label" for="model_{{ key }}">{{ configurable_models[key] }}{% if key == 'regression' %} (previous week){% endif %}</label></div>
   {% endfor %}
+  <p class="small text-muted mt-2 mb-0">Repeating the latest week, the four-week mean and same-financial-week-last-year are always included as benchmarks. A one-week <strong>lag</strong> means the latest value is the input, not that the forecast horizon is one week. Later recursive inputs are predictions, never future actuals.</p>
+  <p class="small text-muted mt-1 mb-0"><strong>Always tested too:</strong> last year scaled by recent year-on-year growth (13, 26 or 52 weeks), and a weighted combination of that with the best learned model. The window, weight and partner are chosen on earlier tuning blocks only.</p>
 </fieldset>
-<fieldset class="mb-3"><legend class="fs-6">Optional customer-level comparison (net GBP)</legend>
-  <label class="form-label" for="segmentation_model">Top five customers plus remaining business</label>
-  <select class="form-select" name="segmentation_model" id="segmentation_model">
-    <option value="">Off &mdash; company-wide only</option>
-    {% for key, label in segmentation_models.items() %}<option value="{{ key }}"{% if controls.segmentation_model == key %} selected{% endif %}>{{ label }} per customer, then sum</option>{% endfor %}
-  </select>
-  <p class="small text-muted mt-2">Select the same company-wide model above as a comparator. Customer identities are ranked by positive recorded net GBP before the first tuning origin and frozen for the whole experiment; they may differ from today's top five. The remainder includes all other and unattributed customer value. Each of the six streams gets the same parameter grid, selected separately on earlier MAE (defined even for all-zero targets). The extra six-stream fits count against your budget.</p>
-  <p class="small text-warning">This models recorded contributions, not verified customer demand: no attributed value is zero only where the company week is observed. Missing company weeks remain unavailable. Customer events, current Planning groups and demand-transfer/exit dates are not automatically applied to these models. Previous-week, mean and seasonal-naive customer baselines sum to the existing company baselines; the separate learned sum is the actual segmentation test.</p>
-</fieldset>
-<details class="mb-3"><summary>Parameter search (advanced)</summary>
-  <label class="form-label mt-2" for="search">Candidate values as JSON lists</label>
-  <textarea class="form-control font-monospace" id="search" name="search" rows="15" required>{{ controls.search }}</textarea>
-  <p class="small text-muted">Lists form a Cartesian grid (maximum 32 combinations per model). Boosting settings are shared across its feature variants, with random seed fixed at 42. The first combination is the configured default comparator, not necessarily the original application default. Regression: boolean intercept. ARIMA: [p,d,q] orders with each value 0–2 and trend "n". Boosting: trees 1–300, rate 0.001–1, depth 1–5, minimum leaf 1–52. The fit budget includes yearly tuning, default/selected evaluation and the next forecast.</p>
+<div class="row g-2 mb-3 align-items-end">
+  <div class="col-md-3"><label class="form-label" for="planned_growth">Planned growth for next forecast (%)</label>
+    <input class="form-control" type="number" step="0.1" min="-50" max="100" id="planned_growth" name="planned_growth" value="{{ controls.planned_growth }}" placeholder="e.g. 9.1"></div>
+  <div class="col-md-9"><p class="small text-muted mb-0">Optional business assumption, e.g. 9.1 for sales of &pound;16.5m &rarr; &pound;18m. Shown beside the next forecasts as &ldquo;last year + planned growth&rdquo; and compared with the growth each model implies. It is a scenario, not scored: past plans were not recorded, so it cannot be tested retrospectively.</p></div>
+</div>
+<div class="form-check mb-3"><input class="form-check-input" type="checkbox" id="shutdown_zero" name="shutdown_zero" value="1"{% if controls.shutdown_zero %} checked{% endif %}><label class="form-check-label" for="shutdown_zero">Treat recorded Christmas shutdown weeks with no orders as zero intake</label>
+  <p class="small text-muted mb-0">Order processing is closed in these weeks, so demand builds up into week 1. As zeros, the week before week 1 becomes usable, letting forecasts start right before the spike. Uses company-wide shutdowns from the business-event calendar; weeks with any release are unchanged.</p></div>
+{% if 'customers' in target_options %}
+<div class="row g-2 mb-3">
+  <div class="col-md-4"><label class="form-label" for="split_customers">Forecast these customers separately</label>
+    <select class="form-select" id="split_customers" name="split_customers" multiple size="4">{% for key, label in target_options.customers.items() %}<option value="{{ key }}"{% if key in controls.split_customers %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+  <div class="col-md-8"><p class="small text-muted mb-0">Optional, whole-company target only. Adds a &ldquo;split&rdquo; method: the chosen customers are forecast from their own same week last year (so a sale that recurs at the same time, such as Loaf&rsquo;s Christmas sale, carries forward), and the rest of the business blends its own growth-adjusted last year with the best learned model. Both parts are chosen on earlier tuning blocks and scored on the summed company total.</p></div>
+</div>
+{% endif %}
+<details class="mb-3">
+  <summary>Seasonal and business-period comparisons</summary>
+  <label class="form-label mt-2" for="review_periods">Review periods (one per line)</label>
+  <textarea class="form-control font-monospace" id="review_periods" name="review_periods" rows="4" placeholder="Christmas run-in, 11-01, 12-31&#10;Year-end, 12-20, 01-10">{{ controls.review_periods }}</textarea>
+  <p class="small text-muted">Use <code>Label, MM-DD, MM-DD</code> for yearly periods, including year-end wrap, or <code>Label, YYYY-MM-DD, YYYY-MM-DD</code> for one-off dates. These compare errors by target-week start, not training subsets or verified shutdowns. The seasonal-cycle model is what adds calendar information to training.</p>
+</details>
+<p class="small text-muted">Evaluation: {{ controls.evaluation_start | uk_date }}&ndash;{{ controls.evaluation_end | uk_date }}; {{ controls.window }} history from {{ controls.training_start | uk_date }}; parameter selection from {{ controls.tuning_start | uk_date }}; refit every {{ controls.retrain_every }} weeks. Change the design below.</p>
+{% set advanced_models = configurable_models | reject('in', primary_models) | list %}
+<details id="advanced-modelling" class="border rounded p-3 mb-3"{% if controls.scope != 'company' or controls.event_types or controls.models | reject('in', primary_models) | list %} open{% endif %}>
+  <summary class="fw-semibold">Advanced modelling and data controls</summary>
+  <fieldset class="mt-3 mb-3"><legend class="fs-6">Evaluation design</legend>
+    <div class="row g-2">
+      {% for key, label in [('training_start','Earliest training date'), ('tuning_start','First tuning origin'), ('evaluation_start','Evaluation start'), ('evaluation_end','Evaluation end (inclusive)')] %}
+      <div class="col-md-3"><label class="form-label" for="{{ key }}">{{ label }}</label><input class="form-control" type="date" id="{{ key }}" name="{{ key }}" value="{{ controls[key] }}" required></div>
+      {% endfor %}
+      <div class="col-md-3"><label class="form-label" for="window">Training window</label><select class="form-select" id="window" name="window"><option value="expanding"{% if controls.window == 'expanding' %} selected{% endif %}>Expanding from earliest date</option><option value="fixed"{% if controls.window == 'fixed' %} selected{% endif %}>Fixed-length rolling window</option></select></div>
+      {% for key, label, low, high in [('window_weeks','Fixed window (weeks; ignored for expanding)',52,520), ('retrain_every','Retrain every N weeks',1,13), ('fit_budget','Maximum model fits',1,10000), ('customer_limit','Top customers (0 = all prior-known)',0,100)] %}
+      <div class="col-md-3"><label class="form-label" for="{{ key }}">{{ label }}</label><input class="form-control" type="number" id="{{ key }}" name="{{ key }}" min="{{ low }}" max="{{ high }}" value="{{ controls[key] }}" required></div>
+      {% endfor %}
+      <div class="col-md-3"><label class="form-label" for="metric">Company-model parameter-selection metric</label><select class="form-select" id="metric" name="metric"><option value="wape"{% if controls.metric == 'wape' %} selected{% endif %}>WAPE</option><option value="mae"{% if controls.metric == 'mae' %} selected{% endif %}>MAE</option></select></div>
+    </div>
+    <p class="small text-muted mt-2">All methods use common eligible targets and four consecutive recent weeks, even when a model only uses lag 1. Origins start on the first Monday on/after the tuning date. Overlapping horizons count origin-target pairs; horizons shorter than the refit interval leave gaps. The seasonal baseline requires an available prior-year financial week inside the training window. Customer/group components tune on earlier MAE; all extra fits count against the budget.</p>
+  </fieldset>
+  <fieldset class="mb-3"><legend class="fs-6">Additional models and features</legend>
+    {% for key in advanced_models %}
+    <div class="form-check"><input class="form-check-input" type="checkbox" id="model_{{ key }}" name="models" value="{{ key }}"{% if key in controls.models %} checked{% endif %}><label class="form-check-label" for="model_{{ key }}">{{ configurable_models[key] }}</label></div>
+    {% endfor %}
+    <p class="small text-muted mt-2">Other boosting variants use four prior weeks, with optional financial-week position, seasonal cycle or recorded events. ARIMA models the historical series. Feature-decision records explain choices but do not automatically change these inputs.</p>
+    <div class="form-check"><input class="form-check-input" type="checkbox" name="event_types" value="shutdown" id="use_shutdown"{% if 'shutdown' in controls.event_types %} checked{% endif %}><label class="form-check-label" for="use_shutdown">Use recorded shutdowns</label></div>
+    <div class="form-check"><input class="form-check-input" type="checkbox" name="event_types" value="promotion" id="use_promotion"{% if 'promotion' in controls.event_types %} checked{% endif %}><label class="form-check-label" for="use_promotion">Use recorded promotions</label></div>
+    <p class="small text-muted mt-2">Events require the business-event model and its event-free four-lag seasonal comparator, with historical training examples in every evaluation fold. The saved calendar is retrospective, not as-of evidence. Customer/group component models are event-free.</p>
+  </fieldset>
+  <fieldset class="mb-3"><legend class="fs-6">Alternative forecast target</legend>
+    <label class="form-label" for="scope">Target (weekly net GBP)</label>
+    <select class="form-select mb-2" id="scope" name="scope">
+      {% for key, label in target_scopes.items() %}<option value="{{ key }}"{% if controls.scope == key %} selected{% endif %}{% if key != 'company' and key not in target_options %} disabled{% endif %}>{{ label }}{% if key != 'company' and key not in target_options %} (not captured in this extract){% endif %}</option>{% endfor %}
+    </select>
+    <div class="row g-2">
+      {% if 'customers' in target_options %}<div class="col-md-6"><label class="form-label" for="scope_customers">Selected customers</label><select class="form-select" id="scope_customers" name="scope_customers" multiple size="5">{% for key, label in target_options.customers.items() %}<option value="{{ key }}"{% if controls.scope == 'customers' and key in controls.scope_keys %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>{% endif %}
+      {% if 'customer_group' in target_options %}<div class="col-md-6"><label class="form-label" for="scope_groups">Selected Epicor customer groups</label><select class="form-select" id="scope_groups" name="scope_groups" multiple size="5">{% for key, label in target_options.customer_group.items() %}<option value="{{ key }}"{% if controls.scope == 'customer_group' and key in controls.scope_keys %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>{% endif %}
+    </div>
+    <p class="small text-muted mt-2">This forecasts the selected contribution only, not a rebuilt company total. Turn summed total comparisons off for this mode. Missing company weeks stay unavailable; missing/conflicting attribution is excluded from the selection.</p>
+  </fieldset>
+  <details><summary>Parameter search</summary>
+    <label class="form-label mt-2" for="search">Candidate values as JSON lists</label>
+    <textarea class="form-control font-monospace" id="search" name="search" rows="10" required>{{ controls.search }}</textarea>
+    <p class="small text-muted">Lists form a Cartesian grid (maximum 32 candidates per model). Boosting variants share the grid and seed 42. The first candidate is the configured default, also retained in detailed results. Regression: boolean intercept. ARIMA: [p,d,q] values 0&ndash;2, trend "n". Boosting: trees 1&ndash;300, rate 0.001&ndash;1, depth 1&ndash;5, minimum leaf 1&ndash;52.</p>
+  </details>
 </details>

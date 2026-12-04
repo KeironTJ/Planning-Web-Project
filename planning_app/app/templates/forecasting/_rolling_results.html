@@ -1,5 +1,68 @@
-{% set names = dict(configurable_models, previous_week='Previous week', four_week_mean='Four-week average', seasonal_naive='Same financial week last year', customer_sum='Top five + remainder (sum)') %}
-<section class="card mb-3"><div class="card-body">
+{% set customer_label = 'Top five + remainder (sum)' if result.settings.get('customer_limit', 5) == 5 else 'Customer-level total' %}
+{% set names = dict(configurable_models, previous_week='Previous week', four_week_mean='Four-week average', seasonal_naive='Same financial week last year', customer_sum=customer_label, customer_group_sum='Customer-group total') %}
+{% set _ = names.update(derived_methods | default({})) %}
+{% set summary = summaries.get(run.id) %}
+{% set methods = summary.display_methods if summary else [] %}
+{% set target = result.get('target', {'scope': 'company', 'keys': []}) %}
+{% macro pct(value, signed=false) %}{% if value is none %}—{% elif signed %}{{ '{:+.1f}%'.format(value) }}{% else %}{{ '{:.1f}%'.format(value) }}{% endif %}{% endmacro %}
+<section class="card mb-3 border-primary" aria-labelledby="experiment-headline"><div class="card-body">
+  <h2 class="h5" id="experiment-headline">{{ result.settings.get('name') or 'Run ' ~ run.id }} &middot; does it beat the baseline?</h2>
+  {% if result.settings.get('question') %}<p class="mb-2"><strong>Question:</strong> {{ result.settings.question }}</p>{% endif %}
+  <p class="small mb-2"><strong>Target:</strong> {{ target_scopes.get(target.scope, 'Whole company') }} weekly net GBP{% if target['keys'] %} &mdash; {{ target['keys'] | join(', ') }}{% endif %}{% if target.get('share_of_company') %} ({{ '{:.1f}'.format(target.share_of_company | float) }}% of usable company net GBP){% endif %}.
+    Horizon {{ result.settings.horizon }} weeks.</p>
+  {% if summary and summary.winner %}
+  {% set winner = summary.winner %}
+  <div class="row g-2 text-center mb-3">
+    <div class="col-sm-6 col-lg"><div class="border rounded p-2 h-100"><div class="small text-muted">Most accurate method (weekly)</div><div class="fw-semibold">{{ names.get(winner.model, winner.model) }}</div><div class="small text-muted">{{ winner.variant }}</div></div></div>
+    <div class="col-sm-6 col-lg"><div class="border rounded p-2 h-100"><div class="small text-muted">Weekly WAPE</div><div class="fs-4">{{ pct(winner.wape) }}</div><div class="small text-muted">{{ winner.pairs }} pairs / {{ winner.weeks }} weeks</div></div></div>
+    <div class="col-sm-6 col-lg"><div class="border rounded p-2 h-100"><div class="small text-muted">4-week total WAPE</div><div class="fs-4">{{ pct(winner.block_wape) }}</div><div class="small text-muted">error on planning-sized totals</div></div></div>
+    <div class="col-sm-6 col-lg"><div class="border rounded p-2 h-100"><div class="small text-muted">Skill vs same week last year</div><div class="fs-4 {% if winner.skill is not none and winner.skill > 0 %}text-success{% elif winner.skill is not none and winner.skill < 0 %}text-danger{% endif %}">{{ pct(winner.skill, true) }}</div><div class="small text-muted">% less weekly error than the benchmark</div></div></div>
+    <div class="col-sm-6 col-lg"><div class="border rounded p-2 h-100"><div class="small text-muted">Bias</div><div class="fs-4">{{ pct(winner.bias_pct, true) }}</div><div class="small text-muted">{{ '{:+,.0f}'.format(winner.bias) ~ ' GBP/week' if winner.bias is not none else 'Unavailable' }}{% if winner.bias %} ({{ 'over' if winner.bias > 0 else 'under' }}){% endif %}</div></div></div>
+  </div>
+  {% if winner.variant == 'Baseline' %}<p class="small"><strong>A simple benchmark leads this run; adding a learned model is not automatically an improvement.</strong></p>{% endif %}
+  {% endif %}
+  {% if summary %}
+  <div class="table-responsive"><table class="table table-sm align-middle mb-2">
+    <thead><tr><th>Method</th><th class="text-end">Weekly WAPE</th><th class="text-end">4-week WAPE</th><th class="text-end">Skill vs last year</th><th class="text-end">Bias</th><th class="text-end">80% range hit rate</th><th style="width: 20%">Relative weekly error</th></tr></thead>
+    <tbody>{% set ceiling = (methods | selectattr('wape') | map(attribute='wape') | max) if methods | selectattr('wape') | list else 1 %}{% for item in methods %}<tr>
+      <th>{{ names.get(item.model, item.model) }} <span class="small text-muted fw-normal">{{ item.variant }}</span></th>
+      <td class="text-end">{{ pct(item.wape) }}</td>
+      <td class="text-end">{{ pct(item.block_wape) }}</td>
+      <td class="text-end {% if item.skill and item.model != 'seasonal_naive' %}{{ 'text-success' if item.skill > 0 else 'text-danger' }}{% endif %}">{{ '—' if item.model == 'seasonal_naive' else pct(item.skill, true) }}</td>
+      <td class="text-end">{{ pct(item.bias_pct, true) }}</td>
+      <td class="text-end">{% if item.range_hit is not none %}<span class="{{ 'text-success' if 70 <= item.range_hit <= 90 else 'text-warning' }}">{{ pct(item.range_hit) }}</span><div class="small text-muted">{{ item.range_scored }} pairs &middot; &plusmn;{{ '{:,.0f}'.format(item.range_width / 2) }}</div>{% else %}—{% endif %}</td>
+      <td>{% if item.wape is not none %}<div class="progress" role="img" aria-label="WAPE {{ '{:.1f}'.format(item.wape) }} percent" style="height: 0.75rem"><div class="progress-bar {{ 'bg-secondary' if item.model == 'seasonal_naive' else ('bg-success' if item.skill is not none and item.skill > 0 else 'bg-danger') }}" style="width: {{ (100 * item.wape / ceiling) | round(1) }}%"></div></div>{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  <details class="small text-muted mb-0"><summary>How to read these measures</summary>
+    <ul class="mb-0">
+      <li><strong>Weekly WAPE</strong>: total absolute weekly error as a % of actual intake. Lower is better. MAE ranks methods identically on the same pairs, so it stays in the detailed tables.</li>
+      <li><strong>4-week WAPE</strong>: the same measure on each forecast's complete 4-week totals (weeks 1&ndash;4, 5&ndash;8, 9&ndash;12), closer to how capacity is planned.</li>
+      <li><strong>Skill</strong>: how much less weekly error than same-week-last-year, e.g. +10% means 10% less error. Positive beats the benchmark.</li>
+      <li><strong>Bias</strong>: average over- (+) or under- (&minus;) forecast as a % of average weekly intake. Persistent bias is cheaper to fix than noise.</li>
+      <li><strong>80% range hit rate</strong>: share of actuals inside a range built only from errors known before each forecast; about 80% means the ranges are honest. &plusmn; shows the average half-width in GBP.</li>
+    </ul>
+    Scores use identical eligible origin-target pairs. Defaults remain in Detailed scores below. Retrospective development evidence, not a final holdout.
+  </details>
+  {% endif %}
+</div></section>
+{% if summary and result.get('review_periods') %}
+<section class="card mb-3" aria-labelledby="review-periods-title"><div class="card-body">
+  <h2 class="h5" id="review-periods-title">Review periods</h2>
+  <p class="small text-muted">WAPE for target weeks starting in each period. Green text is better than the seasonal baseline in the same period; red is worse. Few target weeks make a period result fragile.</p>
+  <div class="table-responsive"><table class="table table-sm table-bordered align-middle text-center">
+    <thead><tr><th class="text-start">Method</th>{% for period in result.review_periods %}<th>{{ period.label }}<div class="small fw-normal text-muted">{{ period.start }} to {{ period.end }}{% if period.recurring %} (yearly){% endif %} &middot; {{ period.target_weeks }} weeks</div></th>{% endfor %}</tr></thead>
+    <tbody>{% for item in methods %}<tr>
+      <th class="text-start">{{ names.get(item.model, item.model) }} <span class="small fw-normal text-muted">{{ item.variant }}</span></th>
+      {% for period in result.review_periods %}{% set cell = item.reviews.get(period.group) %}{% set base = summary.baseline_reviews.get(period.group) %}{% set comparable = cell and cell.wape is not none and base and base.wape is not none and item.model != 'seasonal_naive' %}
+      <td>{% if cell and cell.wape is not none %}<span class="fw-semibold {% if comparable and cell.wape != base.wape %}{{ 'text-success' if cell.wape < base.wape else 'text-danger' }}{% endif %}">{{ '{:.1f}%'.format(cell.wape) }}</span><div class="small text-muted">{{ cell.pairs }} pairs{% if comparable %} &middot; {{ 'better' if cell.wape < base.wape else 'same' if cell.wape == base.wape else 'worse' }}{% endif %}</div>{% else %}—{% endif %}</td>
+      {% endfor %}
+    </tr>{% endfor %}</tbody>
+  </table></div>
+</div></section>
+{% endif %}
+{% if result.errors %}<div class="alert alert-danger">Some comparisons or forecasts failed. Failed comparison variants are omitted across all years, never scored on a favourable partial period.<ul class="mb-0">{% for item in result.errors %}<li>{{ item.year }} {{ names.get(item.model, item.model) }} {{ item.variant }}: {{ item.error }}</li>{% endfor %}</ul></div>{% endif %}
+<details class="card mb-3"><summary class="p-3">Run design, exclusions and provenance</summary><div class="card-body pt-0">
   <h2 class="h5">Run {{ run.id }} &middot; rolling evaluation</h2>
   <p>Training from {{ result.settings.training_start | uk_date }}; tuning origins from {{ result.settings.tuning_start | uk_date }}.
     Evaluation {{ result.settings.evaluation_start | uk_date }}–{{ result.settings.evaluation_end | uk_date }}.
@@ -15,11 +78,67 @@
     <ul class="small">{% for name, digest in result.code_sha256.items() %}<li>{{ name }}: <code class="text-break">{{ digest }}</code></li>{% endfor %}</ul>
   </details>
   <details><summary>Excluded origins/targets ({{ result.excluded | length }})</summary><ul class="small">{% for item in result.excluded %}<li>Origin {{ item.origin }}{% if item.target %}, target {{ item.target }}{% endif %}: {{ item.reason }}</li>{% else %}<li>None.</li>{% endfor %}</ul></details>
-  {% if result.errors %}<div class="alert alert-danger mt-2">Some comparisons or forecasts failed. Failed comparison variants are omitted across all years, never scored on a favourable partial period.<ul>{% for item in result.errors %}<li>{{ item.year }} {{ names.get(item.model, item.model) }} {{ item.variant }}: {{ item.error }}</li>{% endfor %}</ul></div>{% endif %}
+</div></details>
+{% if result.predictions %}
+<section class="card mb-3" aria-labelledby="rolling-visuals-title"><div class="card-body">
+  <h2 class="h5" id="rolling-visuals-title">Understand the evaluation</h2>
+  <p class="small text-muted">Compare a method with actual weekly net GBP at one forecast lead, then see how its WAPE changes with lead time against repeating last week and the seasonal baseline. Each lead uses the saved eligible origin-target pairs; missing weeks are gaps, not zeroes. This is retrospective development evidence, not an untouched holdout.</p>
+  <div class="row g-2 mb-3">
+    <div class="col-md-5"><label class="form-label" for="rolling-method">Method</label>
+      <select class="form-select" id="rolling-method"></select></div>
+    <div class="col-md-3"><label class="form-label" for="rolling-lead">Forecast lead</label>
+      <select class="form-select" id="rolling-lead"></select></div>
+    <div class="col-md-4"><label class="form-label" for="rolling-period">Evaluation period</label><select class="form-select" id="rolling-period"><option value="">Overall</option>{% for period in result.get('review_periods', []) %}<option value="{{ period.group }}">{{ period.label }}</option>{% endfor %}</select></div>
+  </div>
+  <div class="form-check mb-2"><input class="form-check-input" type="checkbox" id="rolling-defaults"><label class="form-check-label small" for="rolling-defaults">Also show configured default variants</label></div>
+  <p id="rolling-chart-status" class="small text-muted" role="status">Charts require JavaScript and Chart.js. The saved scores and predictions remain available in the tables below.</p>
+  <div class="row g-3">
+    <div class="col-xl-8"><h3 class="h6">Actual versus predicted, with the 80% range</h3>
+      <div style="height: 300px"><canvas id="rolling-actual-chart" role="img" aria-label="Actual and predicted weekly net GBP for the selected method and lead, with the prior-only 80% range where available. Exact values are in saved origin-target predictions below."></canvas></div></div>
+    <div class="col-xl-4"><h3 class="h6">WAPE by lead</h3>
+      <div style="height: 300px"><canvas id="rolling-lead-chart" role="img" aria-label="WAPE by forecast lead for the selected method, previous-week and seasonal baselines. Exact scores are in forecast lead times below."></canvas></div></div>
+    <div class="col-xl-8"><h3 class="h6">Average error by calendar month (all leads)</h3>
+      <div style="height: 240px"><canvas id="rolling-month-chart" role="img" aria-label="Average forecast error by target calendar month for the selected method. Positive is overforecast. Exact values are in the error-pattern checks below."></canvas></div></div>
+  </div>
+  <script type="application/json" id="rolling-chart-data">{{ {'predictions': diagnostics.predictions if diagnostics else result.predictions, 'scores': result.scores, 'names': names, 'horizon': result.settings.horizon, 'review_periods': result.get('review_periods', []), 'preferred': {'model': summary.winner.model, 'variant': summary.winner.variant} if summary and summary.winner else none} | tojson }}</script>
 </div></section>
-{% if result.get('customer_forecasting') %}
-{% include "forecasting/_customer_forecast_results.html" %}
 {% endif %}
+{% if diagnostics and diagnostics.patterns %}
+<section class="card mb-3" aria-labelledby="error-patterns-title"><div class="card-body">
+  <h2 class="h5" id="error-patterns-title">Is there pattern left in the errors?</h2>
+  <p class="small text-muted">Screening checks on each method's saved errors (prediction minus actual). A <span class="text-warning fw-semibold">pattern</span> means there may be signal a model could still learn; <em>no clear pattern</em> is consistent with week-to-week noise but does not prove it. Correlations are flagged when larger than about 2/&radic;n; overlapping horizons make these approximate.</p>
+  <div class="table-responsive"><table class="table table-sm table-bordered align-middle text-center">
+    <thead><tr><th class="text-start">Method</th>
+      <th>Carries over from the previous forecast<div class="small fw-normal text-muted">same lead, consecutive origins</div></th>
+      <th>Persists across consecutive weeks<div class="small fw-normal text-muted">within one forecast</div></th>
+      <th>Repeats a year later<div class="small fw-normal text-muted">same lead, 52 weeks apart</div></th>
+      <th>Bank-holiday weeks<div class="small fw-normal text-muted">bias vs other weeks</div></th>
+      <th>Months with consistent bias</th></tr></thead>
+    <tbody>{% for item in methods %}{% set check = diagnostics.patterns.get(item.model ~ '|' ~ item.variant) %}{% if check %}<tr>
+      <th class="text-start">{{ names.get(item.model, item.model) }} <span class="small fw-normal text-muted">{{ item.variant }}</span></th>
+      {% for name in ['carry_over', 'within_block', 'yearly'] %}{% set c = check[name] %}
+      <td>{% if c.r is not none %}<span class="{{ 'text-warning fw-semibold' if c.pattern else 'text-muted' }}">r = {{ '{:+.2f}'.format(c.r) }}</span><div class="small text-muted">{{ 'pattern' if c.pattern else 'no clear pattern' }} &middot; n {{ c.n }}</div>{% else %}<span class="text-muted">too few pairs</span>{% endif %}</td>
+      {% endfor %}
+      {% set h = check.bank_holiday %}{% set o = check.no_bank_holiday %}
+      <td>{% if h.mean_error is not none and o.mean_error is not none %}<span class="{{ 'text-warning fw-semibold' if h.pattern else 'text-muted' }}">{{ '{:+,.0f}'.format(h.mean_error) }}</span> vs {{ '{:+,.0f}'.format(o.mean_error) }}<div class="small text-muted">{{ h.weeks }} holiday weeks{% if h.wape is not none and o.wape is not none %} &middot; WAPE {{ '{:.0f}%'.format(h.wape) }} vs {{ '{:.0f}%'.format(o.wape) }}{% endif %}</div>{% else %}—{% endif %}</td>
+      {% set flagged = check.months | selectattr('pattern') | list %}
+      <td>{% for m in flagged %}<span class="badge {{ 'text-bg-warning' if m.mean_error > 0 else 'text-bg-info' }}">{{ m.month }} {{ '{:+,.0f}k'.format(m.mean_error / 1000) }}</span> {% else %}<span class="text-muted small">none</span>{% endfor %}</td>
+    </tr>{% endif %}{% endfor %}</tbody>
+  </table></div>
+  <p class="small text-muted mb-0"><strong>How to act:</strong> carry-over suggests correcting with recent errors or a level/growth adjustment; persistence within a forecast suggests the starting level is off; a yearly repeat or month/bank-holiday bias suggests calendar features. If none show a pattern, order history alone may be near its useful limit and outside information (order book, quotes, customer forecasts) is the next lever. Bank holidays are England and Wales dates.</p>
+</div></section>
+{% endif %}
+{% if result.get('customer_forecasting') %}
+{% with component=result.customer_forecasting %}
+{% include "forecasting/_customer_forecast_results.html" %}
+{% endwith %}
+{% endif %}
+{% if result.get('group_forecasting') %}
+{% with component=result.group_forecasting %}
+{% include "forecasting/_customer_forecast_results.html" %}
+{% endwith %}
+{% endif %}
+<details class="mb-3"><summary class="fw-semibold">Detailed scores: years, shutdowns, leads and configured defaults</summary>
 {% for group in result.groups + ['Forecast lead times'] %}
 <section class="card mb-3"><div class="card-body">
   <h2 class="h5">{{ group }}</h2>
@@ -49,15 +168,55 @@
   </details>
   {% endfor %}
 </div></section>
+ </details>
 <section class="card mb-3"><div class="card-body">
   <h2 class="h5">Next development forecasts</h2>
-  <p class="small text-muted">Uses the latest evaluation fold's selected settings, refitted on usable history before the first forecast week. Later lags use predictions. Whole financial weeks, including any week partial at capture; no partial actuals are used. Shutdowns are features only for the event-aware model, never forced zeroes.</p>
-  <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Week starting</th><th>Recorded shutdown overlap</th>{% for model in result.forecasts[0].predictions %}<th>{{ names[model] }} GBP</th>{% endfor %}</tr></thead>
-    <tbody>{% for row in result.forecasts %}<tr><th>{{ row.week_start | uk_date }}</th><td>{{ 'Yes' if row.shutdown else 'None recorded' }}</td>{% for model, value in row.predictions.items() %}<td>{{ '{:,.2f}'.format(value | float) }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  <p class="small text-muted">Uses the latest evaluation fold's selected settings, refitted on usable history before the first forecast week. Later lags use predictions. Whole financial weeks, including any week partial at capture; no partial actuals are used. Shutdowns are features only for the event-aware model, never forced zeroes. Ranges are the 80% spread of each method's saved errors at the same lead; a scenario has no range because it was never scored.</p>
+  {% set growth = result.get('growth') %}
+  {% if growth %}
+  <div class="row g-2 text-center mb-3">
+    <div class="col-sm-4"><div class="border rounded p-2 h-100"><div class="small text-muted">Recent year-on-year growth ({{ growth.recent_weeks }} weeks)</div><div class="fs-5">{{ '{:+.1f}%'.format(100 * (growth.recent_factor - 1)) }}</div><div class="small text-muted">used by &ldquo;last year + recent growth&rdquo;</div></div></div>
+    <div class="col-sm-4"><div class="border rounded p-2 h-100"><div class="small text-muted">Planned growth (scenario)</div><div class="fs-5">{{ '{:+.1f}%'.format(growth.planned_percent) if growth.planned_percent is not none else 'Not set' }}</div><div class="small text-muted">business assumption, not scored</div></div></div>
+    <div class="col-sm-4"><div class="border rounded p-2 h-100"><div class="small text-muted">Combined forecast mix</div><div class="fs-5">{% if growth.combined_growth_weight is not none %}{{ '{:.0f}%'.format(100 * growth.combined_growth_weight) }} / {{ '{:.0f}%'.format(100 * (1 - growth.combined_growth_weight)) }}{% else %}—{% endif %}</div><div class="small text-muted">{% if growth.combined_partner %}growth-adjusted last year / {{ names.get(growth.combined_partner, growth.combined_partner) }}{% else %}unavailable{% endif %}</div></div></div>
+  </div>
+  {% endif %}
+  {% set split = result.get('split_forecasting') %}
+  {% if split and split.latest %}{% set rest = split.latest.remainder %}
+  <p class="small">Split forecast: customer{{ 's' if split.customers | length > 1 else '' }} {{ split.customers | join(', ') }} ({{ '{:.0f}%'.format(split.share.share_of_company | float) if split.share.share_of_company else '—' }} of usable history) use their own same week last year{% if split.latest.selected.growth_weeks %} &times; their {{ split.latest.selected.growth_weeks }}-week growth{% endif %}. The rest of the business uses {% if rest.partner %}{{ '{:.0f}%'.format(100 * rest.growth_weight) }} its own last year{% if rest.growth_weeks %} &times; {{ rest.growth_weeks }}-week growth{% endif %} and {{ '{:.0f}%'.format(100 * (1 - rest.growth_weight)) }} {{ names.get(rest.partner, rest.partner) }}{% else %}its own last year{% if rest.growth_weeks %} &times; {{ rest.growth_weeks }}-week growth{% endif %}{% endif %}. Chosen on the latest fold's tuning blocks.</p>
+  {% endif %}
+  {% set ranges = result.get('forecast_ranges', {}) %}
+  <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Week starting</th><th>Recorded shutdown overlap</th>{% if result.forecasts[0].last_year is defined %}<th class="text-end">Same week last year (actual)</th>{% endif %}{% for model in result.forecasts[0].predictions %}<th class="text-end">{{ names.get(model, model) }} GBP</th>{% endfor %}</tr></thead>
+    <tbody>{% for row in result.forecasts %}{% set index = loop.index0 %}<tr><th>{{ row.week_start | uk_date }}</th><td>{{ 'Yes' if row.shutdown else 'None recorded' }}</td>{% if row.last_year is defined %}<td class="text-end text-muted">{{ '{:,.0f}'.format(row.last_year | float) if row.last_year is not none else '—' }}</td>{% endif %}{% for model, value in row.predictions.items() %}{% set band = (ranges.get(model) or [])[index] if (ranges.get(model) or []) | length > index else none %}<td class="text-end">{% if value is not none %}{{ '{:,.0f}'.format(value | float) }}{% if band %}<div class="small text-muted">{{ '{:,.0f}'.format(band[0] | float) }}&ndash;{{ '{:,.0f}'.format(band[1] | float) }}</div>{% endif %}{% else %}—{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody>
+    {% if growth and growth.forecast_vs_last_year %}<tfoot><tr><th colspan="{{ 3 if result.forecasts[0].last_year is defined else 2 }}">Total vs same weeks last year ({{ growth.comparable_weeks }} weeks)</th>{% for model in result.forecasts[0].predictions %}{% set change = growth.forecast_vs_last_year.get(model) %}<td class="text-end fw-semibold">{{ '{:+.1f}%'.format(change) if change is not none else '—' }}</td>{% endfor %}</tr></tfoot>{% endif %}
   </table></div>
+  {% if growth and growth.planned_percent is not none and growth.forecast_vs_last_year %}<p class="small">Compare each method's implied growth with the plan of {{ '{:+.1f}%'.format(growth.planned_percent) }}. A method well below plan suggests the plan needs extra orders beyond the current trend; one well above suggests the plan may be cautious for these weeks. Short-horizon weeks are only part of the year.</p>{% endif %}
   <details><summary>Saved origin-target predictions</summary>
     <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Method</th><th>Variant</th><th>Origin</th><th>Target</th><th>Lead</th><th>Actual GBP</th><th>Prediction GBP</th></tr></thead><tbody>
       {% for row in result.predictions %}<tr><td>{{ names[row.model] }}</td><td>{{ row.variant }}</td><td>{{ row.origin | uk_date }}</td><td>{{ row.target | uk_date }}</td><td>{{ row.lead }}</td><td>{{ '{:,.2f}'.format(row.actual | float) }}</td><td>{{ '{:,.2f}'.format(row.prediction | float) }}</td></tr>{% endfor %}
     </tbody></table></div>
   </details>
+</div></section>
+<section class="card mb-3" aria-labelledby="decision-title"><div class="card-body">
+  <h2 class="h5" id="decision-title">Decision and learning</h2>
+  <p class="small text-muted">Record what this experiment showed and what happens next. Keep: carry the change into the next experiment. Reject: the change did not help. Investigate: the result is unclear or depends on a period, lead or customer selection.</p>
+  {% if result.get('decision') %}
+  {% set decision = result.decision %}
+  <div class="alert {{ {'keep': 'alert-success', 'reject': 'alert-secondary', 'investigate': 'alert-warning'}[decision.decision] }}">
+    <strong>{{ decisions[decision.decision] }}</strong> &middot; {{ decision.recorded_by or 'Unknown user' }}, {{ decision.recorded_at[:16] | replace('T', ' ') }} UTC
+    <p class="mb-1 mt-2">{{ decision.finding }}</p>
+    {% if decision.next_action %}<p class="mb-0"><strong>Next:</strong> {{ decision.next_action }}</p>{% endif %}
+  </div>
+  {% if result.get('decision_history', []) | length > 1 %}<details class="mb-2"><summary>Earlier decisions ({{ result.decision_history | length - 1 }})</summary><ul class="small">{% for item in result.decision_history[:-1] | reverse %}<li>{{ decisions[item.decision] }} &middot; {{ item.recorded_at[:16] | replace('T', ' ') }}: {{ item.finding }}</li>{% endfor %}</ul></details>{% endif %}
+  {% endif %}
+  {% if can_manage %}
+  <form method="post" action="{{ url_for('forecasting.experiment_decision', run_id=run.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="row g-2">
+      <div class="col-md-3"><label class="form-label" for="decision">Decision</label><select class="form-select" id="decision" name="decision" required>{% for key, label in decisions.items() %}<option value="{{ key }}"{% if result.get('decision') and result.decision.decision == key %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+      <div class="col-md-9"><label class="form-label" for="finding">Finding (what the evidence shows)</label><textarea class="form-control" id="finding" name="finding" rows="2" maxlength="2000" required placeholder="e.g. Seasonal boosting beats the baseline at leads 1–6 but not 8–12; worse over Christmas."></textarea></div>
+      <div class="col-md-9"><label class="form-label" for="next_action">Next action (optional)</label><input class="form-control" id="next_action" name="next_action" maxlength="1000" placeholder="e.g. Rerun with recorded shutdowns as features and compare the Christmas period."></div>
+      <div class="col-md-3 d-flex align-items-end"><button class="btn btn-primary btn-sm" type="submit">{{ 'Update decision' if result.get('decision') else 'Record decision' }}</button></div>
+    </div>
+  </form>
+  {% endif %}
 </div></section>

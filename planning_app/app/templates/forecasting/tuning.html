@@ -2,7 +2,7 @@
 {% block title %}{{ title }}{% endblock %}
 {% block tool_page_header %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom pt-2 pb-2 mb-3">
-  <h1 class="h3 mb-0">Tune models</h1>
+  <h1 class="h3 mb-0">Modelling experiments</h1>
   {% if extract %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.customer_changes', extract_id=extract.id) }}">Customer changes and coverage</a>{% endif %}
   <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.business_events', extract_id=extract.id if extract else none) }}">Business events</a>
   <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.workflow_todo', stage='experiments', extract_id=extract.id if extract else none) }}">Back to model comparison</a>
@@ -11,15 +11,15 @@
 {% block content %}
 <div class="container-fluid pb-4">
   <div class="alert alert-warning">
-    <strong>Development only.</strong> Forecasts are not issued forecasts. The historical data is a single current snapshot, not an as-of backtest, and earlier-year completeness remains unverified.
+    <strong>Development only.</strong> This evaluates a saved snapshot, not issued forecasts; it is not an untouched final holdout. Earlier-year completeness remains unverified.
   </div>
   {% if not extract %}
   <p>No saved extract is available. Save data before tuning.</p>
   {% else %}
   <section class="card mb-3"><div class="card-body">
-    <h2 class="h5">Rolling tuning and evaluation &middot; {{ extract.reference }}</h2>
-    <p>Use earlier history to train, earlier rolling forecasts to select parameters, then evaluate across later years. Parameters are reselected before each evaluation calendar year, using only forecast blocks that finish before that year's evaluation begins. Training expands or rolls forward at each origin; later lags within a forecast block are predictions, never future actuals.</p>
-    <p class="small text-muted">Defaults use 2021 onwards for training, 2023 onwards for parameter selection, and 2024 onwards for evaluation. Later folds can learn from earlier evaluation years. These periods have been inspected during development: this is not an untouched final holdout. Quality-flagged and unavailable observations are not filled. One background experiment can run at a time.</p>
+    <h2 class="h5">Define an experiment &middot; {{ extract.reference }}</h2>
+    <p>Question &rarr; how to build the total &rarr; inputs to test &rarr; compare by lead and season &rarr; record the decision.</p>
+    <p class="small text-muted">Test whether the previous week is enough before adding complexity. The default horizon is 12 weeks; good one-week-ahead accuracy does not establish accuracy at week 12. <a href="{{ url_for('forecasting.feature_decisions', extract_id=extract.id) }}">Feature decisions and rationale</a>.</p>
     {% if not can_run %}
     <p>Starting development experiments is disabled in production.</p>
     {% elif not dependencies %}
@@ -29,24 +29,45 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">
       <input type="hidden" name="schema" value="rolling-v1">
+      {% if request.args.get('copy_from') and controls.name %}<div class="alert alert-info small py-2">Settings copied from run {{ request.args.get('copy_from') }}. Change one thing, update the question, then run it to compare.</div>{% endif %}
       {% include "forecasting/_tuning_controls.html" %}
-      <fieldset class="mb-2"><legend class="fs-6">Optional business-event features</legend>
-        <div class="form-check"><input class="form-check-input" type="checkbox" name="event_types" value="shutdown" id="use_shutdown"{% if 'shutdown' in controls.event_types %} checked{% endif %}><label class="form-check-label" for="use_shutdown">Use recorded shutdowns</label></div>
-        <div class="form-check"><input class="form-check-input" type="checkbox" name="event_types" value="promotion" id="use_promotion"{% if 'promotion' in controls.event_types %} checked{% endif %}><label class="form-check-label" for="use_promotion">Use recorded promotions</label></div>
-      </fieldset>
-      <p class="small text-muted">To use events, select both the business-event model and its event-free seasonal comparator above. Each selected event type needs historical training examples before selection in every evaluation fold. Unsupported features and excessive fit counts are rejected here before creating a run; they are never silently switched off. The calendar is copied into the run. Retrospective entries are hindsight-informed, not as-of evidence.</p>
-      <button class="btn btn-primary btn-sm" type="submit">Run rolling tuning and forecasts</button>
+      <button class="btn btn-primary" type="submit">Run experiment</button>
+      <span class="small text-muted ms-2">Dates, inputs and fit budget are checked before queueing. One experiment runs at a time.</span>
     </form>
     {% else %}
     <p>Starting an experiment requires manage planning permission.</p>
     {% endif %}
   </div></section>
   {% if runs %}
+  {% set logged = runs | selectattr('status', 'equalto', 'completed') | list %}
+  {% if logged %}
+  <details class="card mb-3"><summary class="p-3">Experiment log ({{ logged | length }})</summary><div class="card-body pt-0">
+    <h2 class="h5">Experiment log</h2>
+    <p class="small text-muted">Each completed run against the seasonal (same financial week last year) baseline on its own matched forecast pairs. Positive skill means less weekly error than that baseline. Runs with different targets, dates or horizons are not directly comparable; compare like with like.</p>
+    <div class="table-responsive"><table class="table table-sm align-middle">
+      <thead><tr><th>Run</th><th>Experiment / question</th><th>Target / build</th><th class="text-end">Horizon</th><th>Best method</th><th class="text-end">Weekly WAPE</th><th class="text-end">4-week WAPE</th><th class="text-end">Skill vs last year</th><th>Decision</th><th></th></tr></thead>
+      <tbody>{% for item in logged %}{% set summary = summaries.get(item.id) %}{% set settings = (item.result or {}).get('settings', {}) %}<tr{% if run and item.id == run.id %} class="table-active"{% endif %}>
+        <td><a href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id, run_id=item.id) }}">{{ item.id }}</a></td>
+        <td>{{ settings.get('name') or 'Unnamed' }}{% if settings.get('question') %}<div class="small text-muted">{{ settings.question }}</div>{% endif %}</td>
+        <td>{{ target_scopes.get(settings.get('scope', 'company'), 'Whole company') }}{% if settings.get('scope_keys') %}<div class="small text-muted">{{ settings.scope_keys | join(', ') | truncate(60) }}</div>{% endif %}{% for level in settings.get('aggregation_levels', ['customers'] if settings.get('segmentation_model') else []) %}<div class="small text-muted">+ {{ aggregation_levels[level] }} &rarr; total</div>{% endfor %}</td>
+        <td class="text-end">{{ settings.get('horizon', '—') }}</td>
+        {% if summary and summary.winner %}
+        <td>{{ models.get(summary.winner.model, summary.winner.model) }} <span class="small text-muted">{{ summary.winner.variant }}</span></td>
+        <td class="text-end">{{ '{:.1f}%'.format(summary.winner.wape) }}</td>
+        <td class="text-end">{{ '{:.1f}%'.format(summary.winner.block_wape) if summary.winner.block_wape is not none else '—' }}</td>
+        {% set skill = summary.winner.skill %}<td class="text-end {% if skill %}{{ 'text-success' if skill > 0 else 'text-danger' }}{% endif %}">{{ '{:+.1f}%'.format(skill) if skill is not none and summary.winner.model != 'seasonal_naive' else 'benchmark' if summary.winner.model == 'seasonal_naive' else '—' }}</td>
+        {% else %}<td colspan="4" class="text-muted">No comparable scores</td>{% endif %}
+        <td>{% if item.result.decision %}<span class="badge {{ {'keep': 'text-bg-success', 'reject': 'text-bg-secondary', 'investigate': 'text-bg-warning'}[item.result.decision.decision] }}">{{ decisions[item.result.decision.decision] }}</span>{% else %}<span class="text-muted small">Not reviewed</span>{% endif %}</td>
+        <td>{% if can_manage and can_run and (item.result or {}).get('schema') == 'rolling-v1' %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id, run_id=item.id, copy_from=item.id) }}">Revise</a>{% endif %}</td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+  </div></details>
+  {% endif %}
   <form method="get" class="d-flex flex-wrap align-items-end gap-2 mb-3">
     <input type="hidden" name="extract_id" value="{{ extract.id }}">
     <div><label class="form-label small" for="run_id">Saved tuning run</label>
       <select class="form-select form-select-sm" id="run_id" name="run_id">
-        {% for item in runs %}<option value="{{ item.id }}"{% if item.id == run.id %} selected{% endif %}>Run {{ item.id }} — {{ item.requested_at.strftime('%d/%m/%Y %H:%M:%S') }} UTC — {{ item.status }}</option>{% endfor %}
+        {% for item in runs %}<option value="{{ item.id }}"{% if item.id == run.id %} selected{% endif %}>Run {{ item.id }}{% if (item.result or {}).get('settings', {}).get('name') %} · {{ item.result.settings.name }}{% endif %} — {{ item.requested_at.strftime('%d/%m/%Y %H:%M:%S') }} UTC — {{ item.status }}</option>{% endfor %}
       </select>
     </div>
     <button class="btn btn-sm btn-outline-primary" type="submit">Open</button>
@@ -137,4 +158,10 @@
   {% endif %}
   {% endif %}
 </div>
+{% endblock %}
+{% block scripts %}
+{{ super() }}
+{% if run and run.status == 'completed' and run.result.schema == 'rolling-v1' %}
+<script src="{{ url_for('static', filename='js/modules/forecast_rolling_charts.js') }}" defer></script>
+{% endif %}
 {% endblock %}

@@ -277,6 +277,36 @@ def test_real_customer_models_share_targets_additive_baselines_and_forecasts():
         rolling.prepare_evaluation(customer_weeks(reduced), date(2026, 12, 1), config, customer_rows=reduced)
 
 
+def test_split_forecast_reconciles_to_company_targets_and_uses_only_earlier_customer_history():
+    rows = customer_history()
+    weeks = customer_weeks(rows)
+    config = customer_configuration(segmentation_model="", split_customers=["C0"])
+    result = rolling.run_evaluation(weeks, date(2026, 12, 1), config, customer_rows=rows)
+    assert not result["errors"]
+    company = {(r["origin"], r["target"]): r["actual"] for r in result["predictions"] if r["model"] == "previous_week"}
+    split = {(r["origin"], r["target"]): r["actual"] for r in result["predictions"] if r["model"] == "split"}
+    assert split == company
+    chosen = [entry for entry in result["selections"] if entry["model"] == "split"]
+    assert {entry["stream"] for entry in chosen} == {"selected", "remainder"}
+    assert all(entry["tuning_last"] < f"{entry['year']}-01-01" for entry in chosen)
+    assert "growth_weight" in result["split_forecasting"]["latest"]["remainder"]
+    assert all(forecast["predictions"]["split"] is not None for forecast in result["forecasts"]
+               if forecast["last_year"] is not None)
+    later = [
+        {**row, "release_price_gbp": str(Decimal(row["release_price_gbp"]) * 7)}
+        if row["customer_id"] == "C0" and row["order_date"] >= "2024-01-01" else row for row in rows
+    ]
+    after = rolling.run_evaluation(customer_weeks(later), date(2026, 12, 1), config, customer_rows=later)
+    assert chosen == [entry for entry in after["selections"] if entry["model"] == "split"]
+    with pytest.raises(ValueError, match="whole-company target"):
+        customer_configuration(segmentation_model="", split_customers=["C0"], scope="customers", scope_keys=["C1"])
+    with pytest.raises(ValueError, match="Not present"):
+        rolling.prepare_evaluation(
+            weeks, date(2026, 12, 1), customer_configuration(segmentation_model="", split_customers=["ZZ"]),
+            customer_rows=rows,
+        )
+
+
 def test_customer_component_failure_never_scores_a_partial_company_sum(monkeypatch):
     rows = customer_history()
     original = rolling._predictions
@@ -320,7 +350,282 @@ def test_customer_future_component_failure_never_returns_a_partial_sum(monkeypat
     {"segmentation_model": "gradient_boosting_seasonal"},
     {"models": ["arima"], "segmentation_model": "arima"},
     {"segmentation_model": []},
+    {"aggregation_levels": ["customer_group"]},
+    {"aggregation_levels": [["customers"]]},
+    {"customer_limit": 101},
+    {"planned_growth": 101}, {"planned_growth": True}, {"planned_growth": "nine"},
 ])
 def test_invalid_configuration_is_rejected(changes):
     with pytest.raises(ValueError):
         configuration(**changes)
+
+
+def test_review_periods_parse_and_score_recurring_and_one_off_target_weeks():
+    from app.forecasting.tuning_config import in_review_period
+
+    config = configuration(review_periods="Year end, 12-15, 01-15\n\nSpring 2024, 2024-03-01, 2024-04-30")
+    winter, spring = config.review_periods
+    assert winter == {"label": "Year end", "start": "12-15", "end": "01-15", "recurring": True}
+    assert spring["recurring"] is False
+    assert in_review_period(winter, date(2024, 12, 30)) and in_review_period(winter, date(2025, 1, 6))
+    assert not in_review_period(winter, date(2025, 1, 20)) and not in_review_period(winter, date(2024, 12, 9))
+    assert in_review_period(spring, date(2024, 3, 4)) and not in_review_period(spring, date(2025, 3, 3))
+    assert RollingSettings.parse(config.as_dict()) == config
+
+    result = rolling.run_evaluation(history(), date(2026, 12, 1), config)
+    for period in config.review_periods:
+        group = f"Review: {period['label']}"
+        expected = {row["target"] for row in result["predictions"]
+                    if in_review_period(period, date.fromisoformat(row["target"]))}
+        saved = next(item for item in result["review_periods"] if item["group"] == group)
+        assert saved["target_weeks"] == len(expected) > 0
+        for (model, variant) in {(row["model"], row["variant"]) for row in result["predictions"]}:
+            score = next(row for row in result["scores"]
+                         if (row["model"], row["variant"], row["group"]) == (model, variant, group))
+            assert score["pairs"] == sum(
+                row["target"] in expected for row in result["predictions"]
+                if (row["model"], row["variant"]) == (model, variant)
+            )
+    assert {row["target"][:4] for row in result["predictions"]
+            if in_review_period(winter, date.fromisoformat(row["target"]))} >= {"2024", "2025"}
+
+
+@pytest.mark.parametrize(("changes", "message"), [
+    ({"review_periods": "Only two, 01-01"}, "Label, start, end"),
+    ({"review_periods": "Bad, 2024-05-01, 2024-04-01"}, "must not be after"),
+    ({"review_periods": "Bad, 02-30, 03-01"}, "MM-DD"),
+    ({"review_periods": "A, 01-01, 01-31\na, 02-01, 02-28"}, "unique label"),
+    ({"scope": "customers"}, "choose at least one"),
+    ({"scope_keys": ["C1"]}, "whole-company"),
+    ({"scope": "region"}, "supported forecast target"),
+    ({"name": "x" * 121}, "120 characters"),
+])
+def test_experiment_definition_is_validated(changes, message):
+    with pytest.raises(ValueError, match=message):
+        configuration(**changes)
+
+
+def test_scoped_target_uses_recorded_contributions_and_rejects_unknown_or_segmented_selections():
+    from app.forecasting.customer_forecasting import build_scoped_weeks
+
+    rows = customer_history()
+    rows.append({**rows[1], "customer_id": "C0"})  # Conflicting label: excluded from any selection.
+    weeks = customer_weeks(rows)
+    scoped, target = build_scoped_weeks(rows, weeks, date(2026, 12, 1), "customers", ("C1", "C2"))
+    by_start = {week.start: index for index, week in enumerate(weeks)}
+    assert [week.start for week in scoped] == [week.start for week in weeks]
+    assert scoped[0].net_gbp == 60  # C2 only: C1's week-0 release now has conflicting labels.
+    assert scoped[1].net_gbp == 41 + 61
+    assert scoped[by_start[date(2024, 2, 5)]].net_gbp == 0  # Void week: observed zero.
+    assert scoped[by_start[date(2024, 3, 4)]].net_gbp is None  # Missing company week stays unavailable.
+    assert 0 < float(target["share_of_company"]) < 100
+    with pytest.raises(ValueError, match="Not present"):
+        build_scoped_weeks(rows, weeks, date(2026, 12, 1), "customers", ("C1", "NOPE"))
+    with pytest.raises(ValueError, match="Use it only with a whole-company"):
+        customer_configuration(scope="customers", scope_keys=["C1"])
+    config = configuration(scope="customers", scope_keys=["C2", "C1", "C1"], horizon=2, evaluation_end="2024-06-30")
+    assert config.scope_keys == ("C1", "C2")
+    result = rolling.run_evaluation(scoped, date(2026, 12, 1), config)
+    assert all(Decimal(row["actual"]) == scoped[by_start[date.fromisoformat(row["target"])]].net_gbp
+               for row in result["predictions"])
+
+
+def grouped_history():
+    return [{**row, "customer_group": (
+        "Zero after 2022" if row["customer_id"] == "C5"
+        else "Retail" if row["customer_id"] in ("C0", "C1", "C2")
+        else "Trade" if row["customer_id"] else None
+    )} for row in customer_history()]
+
+
+def aggregate_configuration(**changes):
+    search = deepcopy(DEFAULT_SEARCH)
+    search["boosting"]["n_estimators"] = [3]
+    return configuration(
+        **{"models": ["gradient_boosting_lag1", "gradient_boosting_lag1_seasonal"],
+           "segmentation_model": "gradient_boosting_lag1", "aggregation_levels": ["customers", "customer_group"],
+           "customer_limit": 0, "search": search, "evaluation_end": "2024-04-28",
+           "horizon": 12, "retrain_every": 13,
+           "review_periods": "Winter, 12-01, 02-29\nSpring, 03-01, 05-31", **changes},
+    )
+
+
+def test_customer_and_group_totals_share_targets_and_reconcile_at_twelve_leads():
+    rows = grouped_history()
+    config = aggregate_configuration(evaluation_end="2024-06-30", retrain_every=4)
+    result = rolling.run_evaluation(customer_weeks(rows), date(2026, 12, 1), config, customer_rows=rows)
+    assert not result["errors"]
+    methods = {}
+    for row in result["predictions"]:
+        methods.setdefault((row["model"], row["variant"]), {})[
+            (row["origin"], row["target"], row["lead"])
+        ] = Decimal(row["actual"])
+    assert ("customer_sum", "Tuned") in methods and ("customer_group_sum", "Tuned") in methods
+    assert all(actuals == next(iter(methods.values())) for actuals in methods.values())
+    assert {row["lead"] for row in result["predictions"]} == set(range(1, 13))
+    for key, result_key in (("customer_sum", "customer_forecasting"), ("customer_group_sum", "group_forecasting")):
+        components = result[result_key]
+        assert all(Decimal(row["max_difference_gbp"]) <= Decimal("0.000001")
+                   for row in components["baseline_reconciliation"])
+        assert all(entry["metric"] == "mae" for entry in components["selections"])
+        for index, forecast in enumerate(result["forecasts"]):
+            assert Decimal(forecast["predictions"][key]) == sum(
+                Decimal(values[index]) for values in components["future"].values()
+            )
+        selected = [row for row in result["predictions"]
+                    if row["model"] == key and row["lead"] == 2 and "Review: Winter" in row["reviews"]]
+        score = next(row for row in result["scores"]
+                     if row["model"] == key and row["group"] == "Review: Winter / Lead 2")
+        assert {field: score[field] for field in ("pairs", "weeks", "wape", "mae", "bias")} == rolling._metrics(selected)
+    assert len(result["customer_forecasting"]["streams"]) == 7  # Six prior-known customers and remainder.
+    assert "group:Zero after 2022" in result["group_forecasting"]["streams"]
+
+
+def test_group_and_customer_identities_are_frozen_before_tuning_and_budget_uses_actual_stream_counts():
+    from app.forecasting.customer_forecasting import build_group_series
+
+    rows = grouped_history()
+    config = aggregate_configuration()
+    weeks = customer_weeks(rows)
+    original = rolling.prepare_evaluation(weeks, date(2026, 12, 1), config, customer_rows=rows)
+    changed = [{**row, "customer_id": "NEW", "customer_group": "New group"}
+               if row["order_date"] >= "2023-01-02" else row for row in rows]
+    after = rolling.prepare_evaluation(customer_weeks(changed), date(2026, 12, 1), config, customer_rows=changed)
+    assert original.customers.ranking == after.customers.ranking
+    assert original.groups.ranking == after.groups.ranking
+    assert "customer:NEW" not in after.customers.weeks and "group:New group" not in after.groups.weeks
+    for index, week in enumerate(customer_weeks(changed)):
+        for components in (after.customers, after.groups):
+            values = [stream[index].net_gbp for stream in components.weeks.values()]
+            assert all(value is None for value in values) if week.net_gbp is None else sum(values) == week.net_gbp
+    direct = rolling.prepare_evaluation(weeks, date(2026, 12, 1), replace(config, segmentation_model=""))
+    streams = len(original.customers.weeks) + len(original.groups.weeks)
+    assert original.fit_count == direct.fit_count + streams * (sum(
+        len(config.candidates(config.segmentation_model)) * len(fold.tuning) + len(fold.evaluation)
+        for fold in original.folds
+    ) + 1)
+    with pytest.raises(ValueError, match=r"fit budget \(7 customer streams; 4 group streams, each tuned separately\)"):
+        rolling.prepare_evaluation(weeks, date(2026, 12, 1), replace(config, fit_budget=original.fit_count - 1),
+                                   customer_rows=rows)
+    with pytest.raises(ValueError, match="do not match company history"):
+        build_group_series(rows, [replace(weeks[0], net_gbp=Decimal(9999)), *weeks[1:]], date(2026, 12, 1), config)
+    assert RollingSettings.parse(config.as_dict()) == config
+
+
+@pytest.mark.parametrize("phase", ["evaluation", "future"])
+def test_group_component_failure_does_not_score_a_partial_total_or_drop_the_customer_total(monkeypatch, phase):
+    rows = [{**row, "release_price_gbp": str(10 * Decimal(row["release_price_gbp"]))}
+            if row["customer_id"] == "C4" else row for row in grouped_history()]
+    config = aggregate_configuration(customer_limit=1)
+    original = rolling._predictions
+
+    def predictions(model, params, origins, horizon):
+        if model == config.segmentation_model and origins[0].start >= date(2024, 1, 1) and not any(origins[0].data.last_four):
+            raise RuntimeError("Synthetic group component failure")
+        return original(model, params, origins, horizon)
+
+    if phase == "evaluation":
+        monkeypatch.setattr(rolling, "_predictions", predictions)
+    else:
+        recursive = rolling._recursive
+
+        def forecast(model, params, data, starts):
+            if model == config.segmentation_model and starts[0] > date(2026, 1, 1) and not any(data.last_four):
+                raise RuntimeError("Synthetic group component failure")
+            return recursive(model, params, data, starts)
+
+        monkeypatch.setattr(rolling, "_recursive", forecast)
+    result = rolling.run_evaluation(customer_weeks(rows), date(2026, 12, 1), config, customer_rows=rows)
+    assert any(row["model"] == "customer_group_sum" and "Synthetic group" in row["error"] for row in result["errors"])
+    if phase == "evaluation":
+        assert not any(row["model"] == "customer_group_sum" for row in result["scores"] + result["predictions"])
+    else:
+        assert any(row["model"] == "customer_group_sum" for row in result["scores"])
+        assert all("customer_group_sum" not in row["predictions"] and "customer_sum" in row["predictions"]
+                   for row in result["forecasts"])
+    assert any(row["model"] == "customer_sum" for row in result["scores"])
+
+
+def test_run_summary_can_select_a_baseline_and_keeps_configured_defaults_out_of_the_headline():
+    from app.forecasting.experiments import summarise_run
+
+    scores = [{
+        "model": model, "variant": variant, "group": "Overall", "wape": str(wape),
+        "pairs": 20, "weeks": 10, "mae": "2", "bias": "1",
+    } for model, variant, wape in (
+        ("previous_week", "Baseline", 10), ("seasonal_naive", "Baseline", 12),
+        ("gradient_boosting_lag1", "Default", 1), ("gradient_boosting_lag1", "Tuned", 15),
+        ("customer_group_sum", "Tuned", 14),
+    )]
+    summary = summarise_run({"schema": "rolling-v1", "scores": scores})
+    assert summary["winner"]["model"] == "previous_week"
+    assert summary["best"]["model"] == "customer_group_sum"
+    assert summary["best"]["vs_previous_week"] == 4 and summary["best"]["vs_baseline"] == 2
+    assert any(row["variant"] == "Default" for row in summary["methods"])
+    assert not any(row["variant"] == "Default" for row in summary["display_methods"])
+
+
+def test_growth_methods_use_only_earlier_weeks_and_are_chosen_on_tuning_blocks():
+    weeks = history()
+    config = configuration(planned_growth="9.1")
+    plan = rolling.prepare_evaluation(weeks, date(2026, 12, 1), config)
+    origin = plan.folds[-1].evaluation[0]
+    by_start = {week.start: week for week in weeks}
+    earliest = rolling._earliest(config, origin.start)
+    future = {start: replace(week, net_gbp=week.net_gbp * 5) if start >= origin.start else week
+              for start, week in by_start.items()}
+    assert rolling._growth_factors(future, origin.start, earliest) == origin.growth
+    assert all(rolling.GROWTH_LIMITS[0] <= factor <= rolling.GROWTH_LIMITS[1] for factor in origin.growth.values())
+
+    result = rolling.run_evaluation(weeks, date(2026, 12, 1), config)
+    growth = {s["year"]: s["selected"] for s in result["selections"] if s["model"] == "seasonal_growth"}
+    combined = {s["year"]: s["selected"] for s in result["selections"] if s["model"] == "combined"}
+    assert set(growth) == set(combined) == {fold.year for fold in plan.folds}
+    assert all(choice["growth_weight"] in rolling.COMBINATION_WEIGHTS and choice["partner"] == "regression"
+               for choice in combined.values())
+    factors = {o.start.isoformat(): o.growth for fold in plan.folds for o in fold.evaluation}
+    seasonal = {(r["origin"], r["target"]): float(r["prediction"])
+                for r in result["predictions"] if r["model"] == "seasonal_naive"}
+    for row in (r for r in result["predictions"] if r["model"] == "seasonal_growth"):
+        window = growth[int(row["origin"][:4])]["growth_weeks"]
+        assert float(row["prediction"]) == pytest.approx(seasonal[(row["origin"], row["target"])] * factors[row["origin"]][window])
+
+    changed = [replace(week, net_gbp=week.net_gbp * 3) if week.start >= date(2024, 1, 1) else week for week in weeks]
+    after = rolling.run_evaluation(changed, date(2026, 12, 1), config)
+    first = plan.folds[0].year
+    assert [s for s in after["selections"] if s["year"] == first and s["model"] in ("seasonal_growth", "combined")] == \
+        [s for s in result["selections"] if s["year"] == first and s["model"] in ("seasonal_growth", "combined")]
+
+
+def test_future_growth_scenario_ranges_and_implied_growth_are_reported_but_not_scored():
+    result = rolling.run_evaluation(history(), date(2026, 12, 1), configuration(planned_growth="9.1"))
+    assert not any(row["model"] == "planned_growth" for row in result["scores"] + result["predictions"])
+    assert "planned_growth" not in result["forecast_ranges"]
+    for row in result["forecasts"]:
+        predictions = row["predictions"]
+        if row["last_year"] is None:
+            assert predictions["seasonal_naive"] is None and predictions["planned_growth"] is None
+            continue
+        assert float(predictions["planned_growth"]) == pytest.approx(float(row["last_year"]) * 1.091)
+        weight = result["growth"]["combined_growth_weight"]
+        assert float(predictions["combined"]) == pytest.approx(
+            weight * float(predictions["seasonal_growth"]) + (1 - weight) * float(predictions["regression"]))
+    assert result["growth"]["forecast_vs_last_year"]["planned_growth"] == pytest.approx(9.1)
+    for model in ("regression", "seasonal_naive", "seasonal_growth", "combined"):
+        assert len(result["forecast_ranges"][model]) == 4
+        for band, row in zip(result["forecast_ranges"][model], result["forecasts"]):
+            if band:
+                assert float(band[0]) <= float(band[1])
+
+
+def test_run_summary_adds_planning_scorecard_from_saved_predictions():
+    from app.forecasting.experiments import summarise_run
+
+    result = rolling.run_evaluation(history(), date(2026, 12, 1), configuration())
+    summary = summarise_run(result)
+    rows = {(row["model"], row["variant"]): row for row in summary["methods"]}
+    benchmark = rows[("seasonal_naive", "Baseline")]
+    assert benchmark["skill"] == pytest.approx(0) and benchmark["block_skill"] == pytest.approx(0)
+    for row in rows.values():
+        assert row["block_wape"] is not None and row["range_scored"] > 0
+        assert 0 <= row["range_hit"] <= 100

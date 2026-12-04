@@ -107,6 +107,95 @@ Saved quality reviews preserve observed local values, not verified historical
 intake or an approved training dataset.
 
 Development comparisons are not approved training datasets or issued forecasts.
+For capacity and resourcing, the intended Project 1 intake horizon is up to
+12 weeks, so new rolling experiments default to a 12-week horizon. Rolling
+results provide actual-versus-predicted charts at a selected
+lead and WAPE by lead against the seasonal baseline. The underlying score and
+prediction tables remain available. Feature decisions document the rationale;
+selecting model variants and optional events controls the inputs actually used.
+The charts do not turn retrospective development results into a holdout.
+
+### Experiment workflow
+
+Each rolling run on **Modelling experiments** is a recorded experiment:
+
+1. **Question** – name the experiment and state what it should answer, for
+   example "Does the seasonal cycle beat same-week-last-year at 8–12 weeks?".
+2. **Build the total** – compare company-wide models with optional sums of
+   customer-level and/or Epicor customer-group models. Each architecture
+   predicts the same company total on identical targets. Every captured group
+   is modelled separately; customer models default to the top 10 prior-known
+   customers plus remainder, so new and unattributed value stays in the total.
+   `0` models every prior-known customer: on the December 2026 extract that is
+   678 streams and about 120,000 fits, so it is not a practical default.
+   Saved older top-five runs retain their original settings. Group labels are
+   as captured, not verified historical Planning memberships.
+3. **Inputs** – default comparisons test learned one-lag linear regression,
+   one-lag boosting, one-lag boosting with a seasonal cycle, and one-lag
+   boosting with a seasonal cycle plus year-start flags (financial week 1,
+   weeks 2–4 and the final two shutdown weeks). Repeat-last-week,
+   four-week-mean and seasonal-naive benchmarks are always included, as are
+   two derived methods that need no model fits: **last year + recent growth**
+   (same financial week last year × the ratio of the latest 13, 26 or 52 weeks
+   to the same weeks a year earlier, bounded 0.5–2.0) and a **combined**
+   forecast (a 0/25/50/75/100% blend of that with the learned model that scored
+   best on tuning blocks). The window and blend weight are chosen on earlier
+   tuning blocks only. An optional **planned growth %** adds a future
+   "last year + plan" scenario; it is never scored. **Shutdown weeks as zero**
+   (on by default for new runs) records completed weeks with no releases that
+   overlap a recorded company-wide shutdown as £0 intake. Order processing is
+   closed then and demand moves into week 1, so this is a known zero rather
+   than a missing week, and the week before week 1 becomes a usable
+   forecast origin. These weeks are listed in the run warnings and scored as
+   targets. **Forecast these customers separately** (optional, whole-company
+   target only) adds a **split** method. The chosen customers (e.g. Loaf,
+   5000) are forecast from their own same week last year, optionally scaled
+   by their own recent growth, so a sale that recurs at the same time carries
+   forward. The rest of the business blends its own growth-adjusted last year
+   with the best learned model, refitted on rest-of-business history. Each
+   part's settings are chosen on earlier tuning MAE, and the summed total is
+   scored against the company targets. A one-week
+   lag is an input choice, not a one-week forecast horizon: later recursive
+   inputs are predictions. Choose one event-free model for the component
+   streams and include its direct company comparator. Each stream tunes on
+   earlier MAE; aggregate accuracy is scored from summed predictions, never
+   averaged component WAPEs.
+4. **Review periods** – optional `Label, start, end` lines. `MM-DD` dates recur
+   every year (and may cross the year end); `YYYY-MM-DD` dates are one-off.
+   Every method is also scored on target weeks starting in each period. Periods
+   filter scoring only; they do not change training. New runs default to winter,
+   spring, summer and autumn comparisons, not verified closure classifications.
+5. **Evaluation** – the headline can name a simple benchmark as the most
+   accurate method. The scorecard shows weekly WAPE, 4-week-total WAPE
+   (complete lead blocks 1–4, 5–8, 9–12 from each origin), skill versus
+   same-week-last-year, bias as a percentage of typical weekly intake and the
+   hit rate of 80% ranges built only from errors known before each forecast.
+   "Is there pattern left in the errors?" screens for carried-over errors,
+   errors linked within a forecast or to the same week last year, monthly bias
+   and England and Wales bank-holiday weeks. The period-by-method matrix and period/lead chart controls expose
+   where lag-one or summed models help or fail. Configured default variants,
+   yearly/lead/shutdown scores, per-stream fits and provenance remain available
+   in expandable details.
+6. **Decision** – record keep, reject or investigate with the finding and next
+   action. Decisions are audited and kept as history on the run. The
+   experiment log lists every run with its question, target, result and
+   decision; **Revise** copies a run's settings so one change can be tested
+   next.
+
+The main controls focus on the question, horizon, total architecture and
+previous-week hypothesis. **Advanced modelling and data controls** retains
+training/tuning/evaluation dates, windows, cadence, budgets, other model and
+feature variants, recorded events, JSON candidate grids and alternative
+selected-customer/group targets. An alternative target forecasts only that
+selection, not a rebuilt company total; summed total comparisons must be off.
+Missing company weeks stay unavailable in either mode. For total architectures,
+missing/conflicting attribution is kept in the remainder, not discarded.
+All component fits are budgeted before a run starts; excessive work is rejected
+explicitly rather than silently reducing the population.
+
+Runs with different targets, dates or horizons are not directly comparable.
+All periods have been inspected during development, so these results remain
+retrospective evidence rather than a final holdout.
 
 ## Compare a copied SOI worksheet with Planning
 

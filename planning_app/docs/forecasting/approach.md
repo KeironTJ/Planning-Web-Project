@@ -722,3 +722,504 @@ decision horizon and measurable acceptance criteria, and consolidate the
 evidence and unresolved source-coverage questions before selecting further work.
 Technical documentation records project questions, decisions and findings in
 one narrative, retaining genuine limitations without repeated authorship labels.
+
+### Cleaner workflow and comparable total architectures
+
+The next review challenged the increasing number of controls and asked whether
+the previous-week signal should be the starting point. Its apparent strength
+across development comparisons is a hypothesis to test by season and lead,
+not proof that it wins at twelve weeks or for every customer.
+
+The normal experiment path now foregrounds that hypothesis: one-lag linear
+regression and boosting, with an otherwise equivalent one-lag seasonal boosting
+variant, against repeat-last-week, four-week-mean and seasonal-naive benchmarks.
+Four-lag and other existing model/event variants remain in Advanced. All methods
+retain the same common eligibility; even lag-one models require the shared
+four-consecutive-week history used to make comparisons fair. Later forecast
+lags are recursive predictions.
+
+Company-wide models can now be compared with summed customer-level and/or
+captured Epicor customer-group models. These are alternative architectures for
+the same company total, unlike the optional selected-target filters. Customer
+and group identities are frozen from usable history before the first tuning
+origin. Every captured group is a separate stream; customer models default to
+the top 10 prior-known customers, and a remainder includes other, new, missing
+and conflicting attribution. Older top-five runs remain reproducible.
+Group labels are not verified historical memberships. Component models are
+event-free and share a selected model family/grid, tuned per stream on earlier
+MAE; aggregate actuals, targets and additive baseline sums must reconcile.
+
+A feasibility check on the 1 December 2026 extract (308 weeks, 305 usable)
+showed why modelling every customer is the wrong default. There are 678
+prior-known customers; separate tuned models for all of them need about 120,000
+fits. Value is long-tailed: the top 10 customers hold 33% and the top 20 hold
+46%, and several top-20 customers have no orders in 20–70% of weeks. Twenty
+captured groups need about 4,150 fits. Seven groups (IND, CEN, HA, JL, SE, DFS,
+IRE) carry almost all value with 0–4% zero weeks; the rest are intermittent.
+The company series itself carries limited signal. Its coefficient of variation
+is 0.36, and its autocorrelation is 0.54 at lag 1, 0.22 at lag 4 and 0.38 at
+lag 52. Simple weekly benchmarks score 23–27% WAPE, while same-period-last-year
+on four-week totals scores 19%. This suggests that a 12-week planning horizon
+may be better served by forecasting four-week totals, and that a single pooled
+model across groups is a better test of customer-mix information than hundreds
+of separate models.
+
+Winter, spring, summer and autumn are default scoring slices, with custom
+periods retained. Period-by-lead scores and charts distinguish a useful lag-one
+signal from a short-horizon result that degrades later. Headlines can identify
+a benchmark as the winner and show both lag-one and seasonal reference gaps.
+Default variants, diagnostics, source provenance and detailed settings remain
+available but no longer dominate the normal workflow.
+
+This changes the experiment workflow, not the evidential status of existing
+results. No additional model is approved for operational use. The current
+target remains weekly net GBP, not quantities or production workload, and
+prospective evaluation and independently reviewed historical coverage remain
+necessary.
+
+### Architecture and refit sensitivity experiments: 3 December 2026
+
+Runs 14–19 used extract 12, captured 1 December 2026, with the same
+2024–2026 evaluation period, 12-week forecast horizon and four-week refit
+cadence for the architecture sweep (runs 14–17). The three company-wide
+learned models, the same-week-last-year, four-week-mean and previous-week
+benchmarks, the candidate grid and seasonal review periods were held fixed.
+Each architecture was evaluated on the same 400 origin-target pairs.
+
+| Run | Summed architecture | Preflight fit upper bound | Summed-model WAPE |
+|---|---|---:|---:|
+| 14 | Top 10 customers plus remainder | 2,569 | 25.41% |
+| 15 | Top 20 customers plus remainder | 4,329 | 25.01% |
+| 16 | All captured customer groups plus remainder | 4,153 | 25.59% |
+| 17 | Top 10 customers and all groups | 6,089 | 25.41% customers; 25.59% groups |
+
+The seasonal-naive benchmark scored 19.80% WAPE in each architecture run;
+company-wide seasonal boosting scored 23.54%. Increasing from 10 to 20
+customer streams improved the summed customer score by only 0.40 percentage
+points while raising the fit upper bound by about 68%. Adding group streams to
+the top-10 architecture did not improve either summed score. None of the
+summed architectures beat the seasonal-naive benchmark. The largest shortfall
+was in the recurring winter slice: summed customer/group WAPE ranged from
+34.93% to 37.89%, versus 21.86% for the seasonal-naive benchmark. Group and
+customer outputs may still be useful as an allocation view, but this evidence
+does not support them as more accurate company-total forecasters.
+
+Run 18 tested a four-week forecast horizon for weekly targets; it did not
+aggregate four weeks into a single target. On its 138 pairs, group-sum WAPE was
+21.76%, compared with 19.53% for seasonal-naive and 19.20% for company-wide
+one-lag seasonal boosting. The shorter horizon therefore does not make the
+group sum the best weekly model, although lead-specific scores should guide
+whether a short horizon is useful for a particular decision.
+
+Run 19 changed only the group-model refit interval to eight weeks. The
+preflight fit upper bound fell from 4,153 to 2,121. On the 193 common
+origin-target pairs shared with the four-week-refit group run, group-sum WAPE
+was 25.35% with four-week refits and 25.37% with eight-week refits. The
+seasonal-naive score was 20.29% on those same pairs. This is a useful
+computational saving without a measured accuracy change for the group sum;
+it does not make the summed model competitive with the benchmark.
+
+These are retrospective development comparisons from one captured extract,
+not untouched holdout or prospective evidence. WAPE values from runs with
+different horizons or refit schedules must not be compared without aligning
+their origin-target pairs. Four-week aggregate targets, a single pooled model
+across customer groups and forecast intervals were not implemented or tested
+in this series. They remain separate modelling questions, not conclusions
+from the runs above.
+
+### Planning scorecard, growth and combined forecasts: 4 December 2026
+
+**Question.** Earlier runs ranked methods on weekly WAPE alone, and no learned
+model beat same-week-last-year. Two questions followed. Was weekly WAPE the
+right planning measure? Could the business's expected growth (8–10% for 2027,
+about £16.5m to £18m, or 9.1%) be used in the forecast?
+
+**Is there year-on-year growth in the history?** Yes, but it is not steady.
+Annual net order intake on extract 12 was £16.08m (2021), £13.96m (2022),
+£12.85m (2023), £12.66m (2024) and £13.73m (2025, +8.4%). The first 47 weeks
+of 2026 total £14.68m, about £312k a week against £269k in 2025 (about +16%).
+Trailing 26-week growth ranged from about −28% (early 2023) to +15% (2025/26).
+A model trained on the whole history therefore sees three years of decline
+followed by recovery, not one growth rate. Order intake is not the same
+measure as invoiced sales, so the plan's percentage, not its £ values, is the
+comparison.
+
+**What was built.**
+
+- **Scorecard:** weekly WAPE, 4-week-total WAPE (complete lead blocks 1–4,
+  5–8 and 9–12 from each origin), skill versus same-week-last-year
+  (`1 − WAPE / benchmark WAPE`) and bias as a percentage of typical weekly
+  intake. WAPE and MAE rank methods identically on the same pairs, so MAE is
+  kept as the £ size of a typical weekly error rather than as a second
+  ranking.
+- **Last year + recent growth:** same financial week last year × the ratio of
+  the latest 13, 26 or 52 weeks to the same weeks a year earlier. It uses only
+  weeks before the forecast origin and is bounded at 0.5–2.0.
+- **Combined forecast:** a 0/25/50/75/100% blend of the growth-adjusted
+  benchmark with the learned model that scored best on tuning blocks.
+- **Selection on earlier blocks:** the growth window and the blend weight are
+  chosen on earlier tuning blocks only, never on evaluation actuals.
+- **No fit-budget cost:** neither method needs model fits.
+- **Planned growth scenario:** an optional `last year × (1 + plan)` future
+  forecast. It is never scored because no historical plans were recorded.
+- **80% ranges:** taken from the 10th–90th percentile of each method's
+  errors at the same lead, using only target weeks before each forecast
+  origin. The hit rate tests whether the ranges are honest.
+- **Error-pattern screens:** correlation of errors carried over between
+  forecast origins, within one forecast and with the same week last year;
+  monthly bias; and bias in England and Wales bank-holiday weeks. They use
+  `|r| > 2/√n` and a unique-week standard error as screening thresholds, not
+  formal tests.
+
+**Runs.**
+- **Run 20 (Series C1):** repeated run 13's company settings: three one-lag
+  learned models, a 12-week horizon, refits every 4 weeks, WAPE selection,
+  2024–2026 evaluation and planned growth of 9.1%.
+- **Run 21 (Series C2):** added the Epicor-group summed total.
+
+Shared company methods produced identical results in both runs on the same
+400 origin-target pairs.
+
+| Method | Weekly WAPE | 4-week WAPE | Skill vs last year | Bias % | 80% range hit |
+|---|---:|---:|---:|---:|---:|
+| Combined (50% growth-adjusted last year + 50% seasonal one-lag boosting) | 18.4% | 13.5% | +6.9% | −2.1% | 73% |
+| Same financial week last year | 19.8% | 12.6% | 0 | −6.4% | 75% |
+| Last year + recent growth (26 weeks) | 19.8% | 11.5% | −0.1% | −1.7% | 70% |
+| Seasonal one-lag boosting | 23.5% | 19.5% | −18.9% | −2.5% | 72% |
+| Linear regression | 24.7% | 20.1% | −24.7% | −0.8% | 73% |
+| Epicor-group sum (run 21) | 25.6% | 21.0% | −29.3% | +2.5% | 73% |
+
+Range hit rates are based on the 270 pairs with at least 10 earlier errors.
+
+**Findings.**
+
+1. **The combined forecast is the first method to beat the benchmark.** It
+   beats same-week-last-year on weekly error (18.4% vs 19.8%). Tuning chose
+   the same 50/50 blend and the same 26-week growth window in every evaluation
+   year (2024, 2025 and 2026). That stability matters more than the size of
+   the gain.
+2. **Planning totals.** On 4-week totals, growth-adjusted last year is best
+   (11.5% vs 12.6%) and removes most of the benchmark's under-forecasting
+   bias (−1.7% vs −6.4%). The learned models' weekly errors do not cancel over
+   four weeks as much as the benchmarks' do.
+3. **Weekly vs 4-week measure.** Which method is best depends on the measure.
+   Weekly WAPE suits operational weekly loading; 4-week WAPE suits capacity
+   and S&OP totals. The scorecard now shows both rather than choosing one.
+4. **The 80% ranges are slightly narrow.** They contained 70–77% of actuals,
+   so they should be read as indicative. A typical range is about ±£70k a week.
+5. **Errors still contain pattern.** All methods show carried-over and
+   within-forecast error correlation (about 0.2–0.4). This means sustained
+   runs of over- or under-forecasting, consistent with level shifts that no
+   method anticipates.
+   - **Bank holidays:** same-week-last-year under-forecasts these weeks by
+     about £33k on average; growth adjustment and blending reduce that.
+   - **Months:** the combined forecast still under-forecasts January by about
+     £99k and October by about £46k.
+   - These are the next candidate features, not proven effects.
+6. **Growth vs the plan.** Recent 26-week growth is +17.8%, about twice the
+   9.1% plan. On the next 12 weeks (30 Nov 2026 onward, 11 weeks with a
+   comparable week last year):
+   - growth-adjusted last year implies +17.8%;
+   - the plan scenario is +9.1%;
+   - the combined forecast implies −3.5%;
+   - the learned models imply −18% to −25%.
+
+   The learned-model gap is concentrated in the week of 4 January 2027: last
+   year it was £716k, but the learned models forecast about £270k–£306k. The
+   one-lag models do not reproduce the January order spike. This explains
+   their winter weakness in runs 14–17 and is the most specific improvement
+   target found so far.
+
+**Decision.** Investigate. Treat the combined forecast as the current weekly
+candidate and growth-adjusted last year as the 4-week planning candidate.
+Report both against the plan scenario rather than replacing the plan.
+
+**Next steps.**
+
+- Add a year-start (January spike) indicator to the seasonal one-lag model
+  and rerun C1 to see whether the combined forecast's January bias falls.
+- Recheck range calibration once more evaluation weeks exist.
+
+**Limitations.** These remain retrospective development comparisons on one
+captured extract. The blend and growth window were selected on tuning blocks,
+but the set of candidate methods was designed after seeing runs 14–19, so
+the gain should be confirmed on later weeks before it is relied on.
+
+## Year-start signal: run 22 (Series C3)
+
+**Question.** Does a January spike signal reduce the learned model's winter
+error and the combined forecast's January under-forecast found in C1?
+
+**Data evidence (extract 12).** Financial week 1 ran at 1.3–3.2× the median
+week (median about £259k; week 1 £327k–£827k). Weeks 2–4 ran at about 1.3×.
+The last one or two weeks of the year are near zero because of the recorded
+Christmas shutdown.
+
+**What was built.** A fourth default learned model, *gradient boosting
+(previous week + seasonal cycle + year start)*. It adds three flags to the
+seasonal one-lag model: week 1, weeks 2–4, and the final two weeks of the
+financial year (so 53-week years are covered). The original seasonal model is
+unchanged and remains the comparator. Run 22 repeats run 20 (C1, company
+only) with this model added.
+
+| Method | Weekly WAPE | 4-week WAPE | Skill vs last year | Bias % | 80% range hit |
+|---|---:|---:|---:|---:|---:|
+| Combined (growth-adjusted last year + year-start model) | 17.3% | 12.8% | +12.8% | −1.7% | 71% |
+| Same financial week last year | 19.8% | 12.6% | 0 | −6.4% | 75% |
+| Last year + recent growth (26 weeks) | 19.8% | 11.5% | −0.1% | −1.7% | 70% |
+| Year-start one-lag boosting | 20.0% | 15.9% | −1.1% | −3.3% | – |
+| Seasonal one-lag boosting (C1 partner) | 23.5% | 19.5% | −18.9% | −2.5% | 72% |
+
+**Findings.**
+
+1. **The learned model improves by 3.5 points** (23.5% → 20.0%) and is now
+   close to the benchmark. Winter WAPE falls from 32.7% to 25.1%. December
+   over-forecasting is no longer flagged (+£34k, previously +£46k), and
+   carried-over error correlation falls to 0.13.
+2. **The combined forecast improves** from 18.4% to 17.3% (skill +6.9% →
+   +12.8%). Tuning picked the year-start model as the partner, with a growth
+   weight of 0.25 in 2024 and 0.5 in 2025 and 2026 and a 26-week window. Winter
+   WAPE is 18.6% (benchmark 21.9%).
+3. **The week-1 spike itself is still missed.** On week-1 targets the learned
+   model's WAPE moves only from 58.7% to 56.3% (mean error −£392k), against
+   29.8% for last year and 33.9% for the combined forecast. The combined
+   forecast's January under-forecast falls from −£99k to −£79k but is still
+   flagged.
+4. **Why: the data, not the settings.**
+   - The shutdown weeks before week 1 have no recorded orders and are kept as
+     unavailable rather than zero, so no week-1 forecast starts from the week
+     immediately before it. Week 1 is only forecast from earlier origins,
+     recursively at longer leads.
+   - At the December 2025 origin there were only three week-1 training
+     examples (2022–2024, £327k–£380k). The 2025 and 2026 spikes are about
+     twice as large.
+   - Changing leaf size (1 or 3) or tree count (100 or 300) still forecast
+     only £307k–£339k for 5 January 2026.
+   - Methods based on last year capture the larger recent spikes; a learned
+     model cannot from three or four examples.
+5. **Outlook (next 12 weeks).** For the week of 4 January 2027:
+
+   | Method | Forecast |
+   |---|---:|
+   | Year-start model | £312k |
+   | Combined | £578k |
+   | Same week last year | £716k |
+   | Plan (+9.1%) | £782k |
+   | Growth-adjusted last year | £844k |
+
+   Implied 12-week growth against last year is +0.6% for the combined forecast
+   (previously −3.5%), against −16.5% for the year-start model, +9.1% for the
+   plan and +17.8% for growth-adjusted last year.
+
+**Decision.** Investigate. Keep the year-start model in the defaults and as
+the combined forecast's learned partner. Continue to report growth-adjusted
+last year for 4-week planning totals and the plan scenario alongside both.
+
+**Limitations.** The flags were chosen after seeing the January spike, so the
+gain is post hoc and must be confirmed on later weeks. All results are
+retrospective comparisons on one captured extract.
+
+**Next options.**
+
+- Add *same week last year* as a learned-model input so the model can scale
+  the spike from the latest year rather than learning it from a few examples.
+- Use a direct week-1 forecast from the last pre-shutdown origin.
+- Confirm historical shutdown dates and, if order entry was closed, treat
+  those weeks as true zeros. This is a data decision, not a modelling
+  shortcut.
+
+## Christmas backlog and the Loaf sale: runs 23–25 (Series C4)
+
+**Business context.** C3 left the week-1 spike largely unexplained. Two
+operational facts account for it:
+
+- The order processing team does not work over Christmas, so the shutdown
+  weeks have no order entry and demand builds up into week 1.
+- Loaf (customer 5000), a large customer, has run a sale from mid-December to
+  the end of January since 2024/25, and it drives much of the spike.
+
+**Data evidence (extract 12).**
+
+| Week 1 | Total | Loaf | Loaf share | Rest of business | Christmas weeks with no orders |
+|---|---:|---:|---:|---:|---:|
+| Jan 2024 | £380k | £61k | 16% | £319k | 0 (week 52 £3k) |
+| Jan 2025 | £827k | £273k | 33% | £554k | 2 |
+| Jan 2026 | £716k | £256k | 36% | £460k | 1 |
+
+In 2021–2023, orders were still entered in week 52 (£186k, £97k, then £3k).
+From Christmas 2024, order entry stopped completely and week 1 doubled. Loaf's
+share stays at about 30% throughout January, and its December 2025 orders
+rise from week 50 (15 December), which matches the sale start. The two causes
+are confounded: both began in the same year, so this history cannot separate
+the backlog effect from the sale effect.
+
+**What was built.**
+
+- **Shutdown weeks as zero.** A tuning setting, on by default for new runs.
+  Completed weeks with no releases that overlap a recorded company-wide
+  shutdown are recorded as £0 rather than unavailable. This applies to
+  23 and 30 December 2024 and 29 December 2025. It makes the week before
+  week 1 a usable origin and lets Christmas weeks be scored. Weeks with any
+  release or exception are unchanged. Customer and group series accept these
+  zeros.
+- **Past Loaf sales recorded.** The 2024/25 and 2025/26 Loaf sales were
+  added to the business-event calendar (customer scope, 16 December – 31
+  January, matching the recorded 2026/27 entry). The dates are approximate
+  ("mid-December to end of January") and should be corrected if exact dates
+  are known.
+
+**Run 23 (C4a): C3 plus shutdown weeks as zero.** It covers 441 pairs (C3:
+400). Comparisons below use the pairs shared with C3 or the January targets.
+
+| Method | Shared-pair WAPE (C3 → C4a) | January WAPE (C3 → C4a) | 5 Jan 2026 forecast, 2 weeks ahead (actual £716k) |
+|---|---:|---:|---:|
+| Combined | 17.3% → 17.4% | 18.9% → 20.0% | £626k |
+| Same week last year | 19.8% → 19.8% | 17.9% → 18.9% | £827k |
+| Last year + recent growth | 19.8% → 19.8% | 22.2% → 22.7% | £889k |
+| Year-start model | 20.0% → 20.2% | 30.1% → 26.3% | £362k |
+| Seasonal one-lag boosting | 23.5% → 23.3% | 40.4% → 34.0% | £402k |
+
+- The change is neutral on shared pairs. It helps the learned models in
+  January: the year-start model's week-1 WAPE falls from 56.3% to 51.7%.
+- January WAPE for last-year methods rises slightly because a new, hard
+  week-1 pair is now scored.
+- Christmas-week forecasts are now correctly near zero for the last-year
+  methods (previously missing).
+
+**Run 24 (rejected).** Business events scored from 1 January 2026. The first
+scored origin was 26 January, so the spike was never tested. It was rerun as
+run 25.
+
+**Run 25 (C4b): Loaf sale and shutdowns as event inputs.** Shutdown weeks are
+zero. The event model is scored from 1 December 2025 to the end of the
+history (144 pairs). Earlier periods cannot be scored because no earlier sale
+exists to learn from.
+
+| Method | WAPE | Winter (Dec 2025–Feb 2026) | 5 Jan 2026 forecast |
+|---|---:|---:|---:|
+| Combined | 15.1% | 12.4% | £626k–£659k |
+| Last year + recent growth | 16.5% | 12.7% | £889k–£892k |
+| Same week last year | 17.9% | 12.0% | £827k |
+| Year-start model | 19.7% | 21.6% | £362k–£426k |
+| Business-event model (Loaf + shutdowns) | 23.4% | 30.2% | £340k–£368k |
+| Seasonal boosting (event-free comparator) | 23.8% | 36.0% | £312k–£333k |
+
+**Findings.**
+
+1. **Zero is the right representation of shutdown weeks.** This is a
+   business-confirmed fact, not a modelling shortcut. It gives a forecast
+   origin directly before week 1 and makes Christmas forecasts usable.
+   Accuracy elsewhere is unchanged.
+2. **A promotion input cannot be learned from one example.** At the
+   December 2025 origin, the training data held one previous Loaf sale. The
+   event model beats its event-free comparator (23.4% vs 23.8%; winter 30.2%
+   vs 36.0%) but not the simpler year-start model or the last-year methods.
+3. **Last-year methods already carry the Loaf effect** because the sale has
+   repeated every year since 2024/25 and is recorded again for 2026/27. They
+   are the most accurate over the winter (12–13% WAPE), and the combined
+   forecast remains the best overall.
+4. **Next-year week 1 (4 January 2027).**
+
+   | Method | Forecast |
+   |---|---:|
+   | Year-start model | £353k |
+   | Business-event model | £468k |
+   | Combined | £598k |
+   | Same week last year | £716k |
+   | Plan (+9.1%) | £782k |
+   | Last year + recent growth | £844k |
+
+   The learned models remain well below last year.
+
+**Decision.** Keep shutdown-as-zero. Investigate business events: retain
+the Loaf sale in the calendar and re-test the event model after the 2026/27
+sale is observed. For the January planning period, rely on last-year-based
+methods and the combined forecast, not the learned models alone.
+
+**Limitations.** The backlog and sale effects began in the same year and
+cannot be separated with this history. Only one January (2026) can be scored
+with a prior sale available. The event dates for past sales are approximate.
+
+**Next options.**
+
+- Forecast Loaf separately from the rest of the business: a sale-aware
+  last-year forecast for Loaf plus a model for the remainder. This keeps the
+  promotion effect out of the base demand.
+- Add backlog size (the number of closed order-entry weeks before week 1) as
+  an explicit week-1 input once more years exist.
+
+## Forecasting Loaf separately: runs 26–27 (Series C5)
+
+**Question.** Loaf (customer 5000, about 11% of usable history) drives about
+a third of week-1 intake through its December–January sale. If Loaf is
+forecast from its own same week last year, so the sale carries forward, and
+the rest of the business is forecast separately, does the total forecast
+improve?
+
+**Method.** This adds a configurable **split** method ("Forecast these
+customers separately"):
+
+- **Loaf part:** Loaf's own same financial week last year. The method can
+  also scale it by Loaf's 13-, 26- or 52-week growth.
+- **Rest of the business:** its own growth-adjusted last year, blended with
+  the company-selected learned model refitted on rest-of-business history.
+- **Selection:** each part's growth window and blend weight are chosen on
+  earlier tuning blocks (MAE).
+- **Scoring:** the summed total is scored against the same company targets
+  as every other method.
+
+The runs use the C4 settings. C5a matches run 23 (full 2024–2026
+evaluation); C5b matches run 25 (scored from December 2025).
+
+**Results.** The latest selection used plain last year for Loaf. The rest of
+the business used a 50/50 mix of its 26-week growth-adjusted last year and
+the year-start model.
+
+| WAPE (bias) | Split | Combined | Last year | Year-start model |
+|---|---:|---:|---:|---:|
+| C5a all weeks (441 pairs) | 19.4% | **17.7%** | 19.8% | 20.5% |
+| C5a January | **19.0%** | 20.0% | 18.9% | 26.3% |
+| C5a week 1 (7 pairs) | 32.9% (−21%) | 35.6% (−36%) | 33.8% | 51.7% |
+| C5b all weeks (144 pairs) | 16.8% | **15.1%** | 17.9% | 19.7% |
+| C5b winter | 12.1% | 12.4% | **12.0%** | 21.6% |
+| C5b week 1 2026 (2 pairs) | **4.0%** | 10.4% | 15.4% | 45.0% |
+
+In C5b, the forecast for 5 January 2026 made on 29 December was £744k, against
+an actual £716k. Combined forecast £626k, the year-start model £362k and the
+event model £340k. In C5a, week 1 2025 is still under-forecast by every
+method because Loaf's first sale was not in the 2024 history.
+
+**4 January 2027 forecasts.**
+
+| Method | Forecast |
+|---|---:|
+| Year-start model | £353k |
+| Combined | £598k |
+| Split | £658k |
+| Same week last year | £716k |
+| Plan (+9.1%) | £782k |
+
+**Findings.**
+
+1. **Separating Loaf fixes the week-1 spike once a prior sale exists.**
+   Week-1 error fell from 10% to 4% in 2026, and the split is the best
+   method in January.
+2. **Across the whole year the split is worse.** Loaf's own last year is a
+   noisy guide outside its sale, so the split loses about 1.7 points of WAPE
+   against the combined forecast.
+3. The learned models alone still cannot represent a once-a-year sale from
+   one or two examples. A last-year rule for the customer that runs the sale
+   is the practical answer.
+
+**Decision.** Investigate. Keep the combined forecast as the headline. Use
+the split as the sale-season view for December–January planning.
+
+**Limitations.** Only one scored winter (2026) has a prior Loaf sale in
+history. The week-1 result rests on 2 forecast pairs.
+
+**Next options.**
+
+- Apply the split only within the recorded sale window (Loaf split from mid
+  December to the end of January, combined elsewhere).
+- Re-test the split and the event model after the 2026/27 sale has been
+  observed.

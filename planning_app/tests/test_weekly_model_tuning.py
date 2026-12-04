@@ -59,6 +59,48 @@ def test_recursive_forecasts_feed_predictions_into_lags(monkeypatch):
     assert predictions[-1] == data.last_four[-1] + 5
 
 
+@pytest.mark.parametrize("model", [
+    "gradient_boosting_lag1", "gradient_boosting_lag1_seasonal", "gradient_boosting_lag1_year_start",
+])
+def test_lag_one_boosting_uses_only_latest_value_and_recursive_predictions(monkeypatch, model):
+    data = tuning._training_data(history(), tuning.FORECAST_START)
+    assert data is not None
+    training, prediction_inputs = [], []
+
+    class Estimator:
+        def __init__(self, **params):
+            pass
+
+        def fit(self, features, targets):
+            training.extend(features)
+            return self
+
+        def predict(self, features):
+            prediction_inputs.append(features[0])
+            return [features[0][0] + 1]
+
+    monkeypatch.setattr(tuning, "GradientBoostingRegressor", Estimator)
+    starts = [tuning.FORECAST_START + timedelta(weeks=i) for i in range(3)]
+    predictions = tuning._recursive(model, {}, data, starts)
+    assert [row[0] for row in training] == [row[-1] for row in data.features]
+    calendar = lambda start: tuning._calendar_features(model, start)
+    assert all(len(row) == 1 + len(calendar(tuning.FORECAST_START)) for row in training + prediction_inputs)
+    assert [row[0] for row in prediction_inputs] == [data.last_four[-1], *predictions[:-1]]
+    assert training[0][1:] == pytest.approx(calendar(data.target_starts[0]))
+    for start, features in zip(starts, prediction_inputs):
+        assert features[1:] == pytest.approx(calendar(start))
+
+
+def test_year_start_flags_mark_week_one_early_weeks_and_final_shutdown_weeks():
+    flags = tuning._year_start_features
+    assert flags(date(2026, 1, 5)) == [1.0, 0.0, 0.0]
+    assert flags(date(2026, 1, 26)) == [0.0, 1.0, 0.0]
+    assert flags(date(2026, 2, 2)) == [0.0, 0.0, 0.0]
+    assert flags(date(2025, 12, 22)) == [0.0, 0.0, 1.0]
+    assert flags(date(2024, 12, 23)) == [0.0, 0.0, 1.0] and flags(date(2024, 12, 30)) == [0.0, 0.0, 1.0]
+    assert flags(date(2024, 12, 16)) == [0.0, 0.0, 0.0]
+
+
 def test_tuning_selects_before_reserved_period_and_reports_exclusions(monkeypatch):
     calls = []
 

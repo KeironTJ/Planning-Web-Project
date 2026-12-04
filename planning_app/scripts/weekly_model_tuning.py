@@ -115,6 +115,30 @@ def _seasonal_features(start: date) -> list[float]:
     return [math.sin(phase), math.cos(phase)]
 
 
+def _year_start_features(start: date) -> list[float]:
+    """Flags for financial week 1, weeks 2-4 and the final two weeks.
+
+    The smooth cycle cannot represent the post-shutdown order spike in week 1 or the
+    near-zero shutdown weeks before it, and a one-week lag is low exactly when the spike follows.
+    """
+    year = financial_year(start)
+    week = (start - financial_year_start(year)).days // 7 + 1
+    final = (financial_year_start(year + 1) - financial_year_start(year)).days // 7
+    return [float(week == 1), float(2 <= week <= 4), float(week >= final - 1)]
+
+
+LAG1_MODELS = ("gradient_boosting_lag1", "gradient_boosting_lag1_seasonal", "gradient_boosting_lag1_year_start")
+SEASONAL_MODELS = ("gradient_boosting_seasonal", "gradient_boosting_lag1_seasonal")
+
+
+def _calendar_features(model: str, start: date) -> list[float]:
+    if model in SEASONAL_MODELS:
+        return _seasonal_features(start)
+    if model == "gradient_boosting_lag1_year_start":
+        return _seasonal_features(start) + _year_start_features(start)
+    return []
+
+
 def _event_features(start: date, events: tuple[dict, ...], event_types: frozenset[str]) -> list[float]:
     """Counts of overlapping recorded events and event-days, separately by type and scope."""
     end = start + timedelta(days=6)
@@ -146,10 +170,12 @@ def _fit(model: str, params: dict, data: TrainingData):
             raise RuntimeError("ARIMA did not converge.")
         return fitted
     features = data.features
+    if model in LAG1_MODELS:
+        features = [[row[-1]] for row in data.features]
     if model == "gradient_boosting_week":
         features = [row + [week] for row, week in zip(features, data.target_weeks)]
-    elif model == "gradient_boosting_seasonal":
-        features = [row + _seasonal_features(start) for row, start in zip(features, data.target_starts)]
+    elif model in SEASONAL_MODELS or model == "gradient_boosting_lag1_year_start":
+        features = [row + _calendar_features(model, start) for row, start in zip(features, data.target_starts)]
     elif model == "gradient_boosting_events":
         event_rows = data.event_rows
         if event_rows is None:
@@ -165,12 +191,12 @@ def _predict(model: str, fitted, data: TrainingData, start: date) -> float:
     if model == "arima":
         prediction = float(fitted.forecast(steps=1)[0]) * data.scale
     else:
-        features = [data.last_four[-1]] if model == "regression" else data.last_four[:]
+        features = [data.last_four[-1]] if model == "regression" or model in LAG1_MODELS else data.last_four[:]
         if model == "gradient_boosting_week":
             year = financial_year(start)
             features.append((start - financial_year_start(year)).days // 7 + 1)
-        elif model == "gradient_boosting_seasonal":
-            features.extend(_seasonal_features(start))
+        elif model in SEASONAL_MODELS or model == "gradient_boosting_lag1_year_start":
+            features.extend(_calendar_features(model, start))
         elif model == "gradient_boosting_events":
             features.extend(_seasonal_features(start) + _event_features(start, data.events, data.event_types))
         prediction = float(fitted.predict([features])[0])
@@ -218,7 +244,7 @@ def _recursive(model: str, params: dict, data: TrainingData, starts: list[date])
             predictions.append(predicted)
             last_four = [*last_four[1:], predicted]
     if not all(math.isfinite(value) for value in predictions):
-        raise ValueError(f"{MODELS[model]} returned a non-finite recursive forecast.")
+        raise ValueError(f"{MODELS.get(model, model)} returned a non-finite recursive forecast.")
     return predictions
 
 

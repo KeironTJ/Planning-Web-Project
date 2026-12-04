@@ -1,4 +1,5 @@
 import json
+import re
 import runpy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -487,8 +488,23 @@ def test_rolling_form_preflights_before_queueing_and_saves_exact_settings(
     html = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}")
     assert html.status_code == 200
     for text in (b"rolling evaluation", b"Same financial week last year", b"Recorded shutdown",
-                 b"Parameter selection by evaluation year", b"Next development forecasts", b"2024"):
+                 b"Parameter selection by evaluation year", b"Next development forecasts", b"2024",
+                 b"4-week WAPE", b"Skill vs last year", b"Last year + recent growth",
+                 b"Is there pattern left in the errors?", b"Total vs same weeks last year"):
         assert text in html.data
+    content = html.get_data(as_text=True)
+    chart_data = json.loads(re.search(
+        r'<script type="application/json" id="rolling-chart-data">(.*?)</script>', content,
+        re.DOTALL,
+    ).group(1))
+    key = lambda row: (row["model"], row["variant"], row["origin"], row["lead"])
+    assert sorted(({k: v for k, v in row.items() if k not in ("low", "high")} for row in chart_data["predictions"]),
+                  key=key) == sorted(run.result["predictions"], key=key)
+    assert any("low" in row for row in chart_data["predictions"])
+    assert chart_data["scores"] == run.result["scores"]
+    assert chart_data["horizon"] == 4
+    assert chart_data["names"]["seasonal_naive"] == "Same financial week last year"
+    assert "forecast_rolling_charts.js" in content
     client.get("/auth/logout")
     login(client, viewer_user.email, "Viewer!Pass1234")
     assert client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}").status_code == 200
@@ -544,3 +560,174 @@ def test_customer_rolling_experiment_preflight_worker_and_saved_rendering(
         b"customer:C5", b"Next forecast components",
     ):
         assert text in html.data
+
+
+def test_scoped_experiment_with_review_periods_records_a_decision_and_can_be_revised(
+    app, db_session, client, planner_user, viewer_user, monkeypatch,
+):
+    from app.auth.models import AuditLog
+    from .test_rolling_model_tuning import configuration, customer_history
+
+    extract = saved_extract(db_session)
+    extract.captured_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    extract.source_settings = {**extract.source_settings, "fields": [*REQUIRED_FIELDS, "customer_id"]}
+    rows = customer_history()
+    extract.row_count = len(rows)
+    for index, row in enumerate(rows):
+        db_session.add(ForecastDataRecord(
+            extract_id=extract.id, source_row_id=index + 1, data=row, findings=[], has_findings=False,
+        ))
+    db_session.commit()
+    monkeypatch.setattr("app.forecasting.routes.dependencies_available", lambda: True)
+    launched = []
+    monkeypatch.setattr("app.forecasting.routes.launch_experiment", lambda app, run_id: launched.append(run_id))
+    login(client, planner_user.email, "Planner!Pass1234")
+    page = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}").get_data(as_text=True)
+    assert 'name="scope_customers"' in page and '<option value="C3">' in page
+    assert "not captured in this extract" in page  # Customer groups were not captured.
+    settings = configuration(horizon=2, evaluation_end="2024-06-30").as_dict()
+    values = {
+        **settings, "search": json.dumps(settings["search"]), "schema": "rolling-v1",
+        "capture_identity": extract.capture_identity, "name": "Key accounts", "question": "Are C1 and C2 predictable?",
+        "scope": "customers", "scope_customers": ["C1", "C2"],
+        "review_periods": "Spring, 03-01, 04-30\nJanuary 2024, 2024-01-01, 2024-01-31",
+    }
+    endpoint = f"/ai-tools/experiments/{extract.id}/tuning"
+    response = client.post(endpoint, data={**values, "scope_customers": ["C1", "MISSING"]})
+    assert response.status_code == 400 and b"Not present in this saved extract" in response.data
+    assert b'<option value="C1" selected>' in response.data and not launched
+    assert client.post(endpoint, data=values).status_code == 302 and len(launched) == 1
+    run = db_session.get(ForecastExperiment, launched[0])
+    assert run.result["settings"]["scope_keys"] == ["C1", "C2"]
+    _execute_experiment(app, run.id)
+    db_session.expire_all()
+    run = db_session.get(ForecastExperiment, run.id)
+    assert run.status == "completed", run.error
+    assert run.result["target"]["keys"] == ["C1", "C2"]
+    assert any("captured label" in warning for warning in run.result["warnings"])
+    assert {item["label"] for item in run.result["review_periods"]} == {"Spring", "January 2024"}
+    html = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}").get_data(as_text=True)
+    for text in ("Key accounts &middot; does it beat the baseline?", "Are C1 and C2 predictable?",
+                 "Selected customers weekly net GBP", "Review periods", "January 2024", "Experiment log",
+                 "Not reviewed", "Record decision"):
+        assert text in html, text
+
+    decision = f"/ai-tools/experiments/runs/{run.id}/decision"
+    assert client.post(decision, data={"decision": "keep", "finding": ""}).status_code == 302
+    db_session.expire_all()
+    assert "decision" not in db_session.get(ForecastExperiment, run.id).result
+    response = client.post(decision, data={
+        "decision": "investigate", "finding": "Better at lead 1 only.", "next_action": "Try seasonal boosting.",
+    })
+    assert response.status_code == 302
+    client.post(decision, data={"decision": "reject", "finding": "Worse than baseline overall."})
+    db_session.expire_all()
+    run = db_session.get(ForecastExperiment, run.id)
+    assert run.result["decision"]["decision"] == "reject"
+    assert [item["decision"] for item in run.result["decision_history"]] == ["investigate", "reject"]
+    assert AuditLog.query.filter_by(action="forecast_experiment_decision").count() == 2
+    html = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}").get_data(as_text=True)
+    assert "Worse than baseline overall." in html and "Earlier decisions (1)" in html
+
+    revise = client.get(
+        f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}&copy_from={run.id}",
+    ).get_data(as_text=True)
+    assert 'value="Key accounts (revised)"' in revise and "Settings copied from run" in revise
+    assert '<option value="C2" selected>' in revise and "Spring, 03-01, 04-30" in revise
+
+    client.get("/auth/logout")
+    login(client, viewer_user.email, "Viewer!Pass1234")
+    assert client.post(decision, data={"decision": "keep", "finding": "x"}).status_code == 403
+
+
+def test_clean_workflow_runs_and_revises_customer_and_group_total_comparisons(
+    app, db_session, client, planner_user, monkeypatch,
+):
+    from .test_rolling_model_tuning import aggregate_configuration, grouped_history
+
+    extract = saved_extract(db_session)
+    extract.captured_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    rows = grouped_history()
+    extract.row_count = len(rows)
+    extract.source_settings = {**extract.source_settings, "fields": [*REQUIRED_FIELDS, "customer_id"]}
+    for index, row in enumerate(rows):
+        db_session.add(ForecastDataRecord(
+            extract_id=extract.id, source_row_id=index + 1, data=row, findings=[], has_findings=False,
+        ))
+    db_session.commit()
+    monkeypatch.setattr("app.forecasting.routes.dependencies_available", lambda: True)
+    launched = []
+    monkeypatch.setattr("app.forecasting.routes.launch_experiment", lambda app, run_id: launched.append(run_id))
+    login(client, planner_user.email, "Planner!Pass1234")
+    page = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}").get_data(as_text=True)
+    assert 'id="advanced-modelling" class="border rounded p-3 mb-3">' in page
+    assert 'value="12" required' in page and 'name="models" value="gradient_boosting_lag1" checked' in page
+    assert "one-week <strong>lag</strong>" in page and "Winter, 12-01, 02-29" in page
+    assert 'id="customer_limit" name="customer_limit" min="0" max="100" value="10"' in page
+    settings = aggregate_configuration().as_dict()
+    values = {
+        **settings, "schema": "rolling-v1", "capture_identity": extract.capture_identity,
+        "search": json.dumps(settings["search"]), "review_periods": "Winter, 12-01, 02-29\nSpring, 03-01, 05-31",
+        "aggregation_controls": "1", "name": "Build the total", "question": "Does aggregation beat lag one?",
+    }
+    endpoint = f"/ai-tools/experiments/{extract.id}/tuning"
+    response = client.post(endpoint, data=values)
+    assert response.status_code == 400 and b"no captured Epicor customer groups" in response.data
+    assert not launched
+    extract.source_settings = {**extract.source_settings, "fields": [*REQUIRED_FIELDS, "customer_id", "customer_group"]}
+    db_session.commit()
+    values["capture_identity"] = extract.capture_identity
+    assert client.post(endpoint, data=values).status_code == 302
+    run = db_session.get(ForecastExperiment, launched[0])
+    assert run.result["settings"]["aggregation_levels"] == ["customers", "customer_group"]
+    _execute_experiment(app, run.id)
+    db_session.expire_all()
+    run = db_session.get(ForecastExperiment, run.id)
+    assert run.status == "completed", run.error
+    assert run.result["group_forecasting"] and run.result["customer_forecasting"]
+    html = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}").get_data(as_text=True)
+    for text in ("Most accurate method", "Customer-group total", "all prior-known customers", "all prior-known groups",
+                 "rolling-period", "Detailed scores:", "configured defaults", "Decision and learning"):
+        assert text in html, text
+    chart = json.loads(re.search(r'id="rolling-chart-data">(.*?)</script>', html, re.DOTALL).group(1))
+    assert chart["review_periods"] == run.result["review_periods"]
+    assert any(row["group"] == "Review: Winter / Lead 12" for row in chart["scores"])
+    revised = client.get(
+        f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}&copy_from={run.id}",
+    ).get_data(as_text=True)
+    assert 'name="aggregation_levels" value="customer_group" checked' in revised
+    assert 'name="aggregation_levels" value="customers" checked' in revised
+    assert 'id="customer_limit" name="customer_limit" min="0" max="100" value="0"' in revised
+    # No aggregation checkboxes means the component-model selector is intentionally unused.
+    assert client.post(endpoint, data={**values, "aggregation_levels": []}).status_code == 302
+    next_run = db_session.get(ForecastExperiment, launched[-1])
+    assert next_run.result["settings"]["aggregation_levels"] == []
+    assert next_run.result["settings"]["segmentation_model"] == ""
+
+def test_recorded_shutdown_weeks_without_releases_become_zero_intake_only_when_unobserved():
+    from datetime import date
+    from decimal import Decimal
+
+    from app.forecasting.customer_forecasting import _same_observation
+    from app.forecasting.experiments import zero_shutdown_weeks
+    from app.forecasting.weekly_intake import IntakeWeek
+
+    def week(start, **values):
+        return IntakeWeek(number=52, start=start, partial=False, possible_shutdown=False, **values)
+
+    closed = week(date(2025, 12, 29))
+    traded = week(date(2025, 12, 22), releases=3, net_gbp=Decimal(5))
+    excluded = week(date(2025, 12, 15), releases=1, exceptions=1)
+    outside = week(date(2025, 6, 2))
+    events = (
+        {"event_type": "shutdown", "scope": "all", "start": "2025-12-15", "end": "2026-01-01"},
+        {"event_type": "shutdown", "scope": "customer", "start": "2025-06-01", "end": "2025-06-08"},
+        {"event_type": "promotion", "scope": "all", "start": "2025-06-01", "end": "2025-06-08"},
+    )
+
+    weeks, filled = zero_shutdown_weeks([excluded, traded, closed, outside], events)
+
+    assert filled == ["2025-12-29"]
+    assert [item.net_gbp for item in weeks] == [None, Decimal(5), Decimal(0), None]
+    assert _same_observation(closed, weeks[2])
+    assert not _same_observation(excluded, week(excluded.start, releases=1, exceptions=1, net_gbp=Decimal(0)))

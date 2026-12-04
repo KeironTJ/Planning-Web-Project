@@ -1,15 +1,17 @@
-{% set customer = result.customer_forecasting %}
-<section class="card mb-3"><div class="card-body">
-  <h2 class="h5">Customer forecasting: top five plus remainder</h2>
+{% set customer = component %}
+{% set group_level = customer.ranking.get('scope') == 'customer_group' %}
+{% set coverage = 'all prior-known groups' if group_level else 'top five' if customer.ranking.get('limit', 5) == 5 else 'top ' ~ customer.ranking.limit if customer.ranking.get('limit', 0) else 'all prior-known customers' %}
+<details class="card mb-3"><summary class="p-3 fw-semibold">{{ 'Customer-group total' if group_level else 'Customer-level total' }}: {{ customer.streams | length }} component models &mdash; inspect how the total was built</summary><div class="card-body pt-0">
+  <h2 class="h5">{{ 'Customer-group forecasting' if group_level else 'Customer forecasting' }}: {{ coverage }} plus remainder</h2>
   <p>Separate <strong>{{ names[customer.model] }}</strong> models, summed into the company-wide comparison below.
-    Customer identities were frozen from {{ customer.ranking.weeks }} usable historical weeks starting no earlier than
+    Identities were frozen from {{ customer.ranking.weeks }} usable historical weeks starting no earlier than
     {{ customer.ranking.earliest | uk_date }}, strictly before {{ customer.ranking.cutoff | uk_date }}.
     Their share of recorded historical net GBP was
-    {{ '{:.1f}%'.format(customer.ranking.top_five_share | float) if customer.ranking.top_five_share is not none else 'unavailable' }}&mdash;not an assumed 80%.</p>
-  <p class="small text-muted">The remainder includes every unselected/new customer and missing/conflicting customer attribution. Identities are captured IDs, not current Planning groups. All methods use identical company-eligible targets and horizons. Customer WAPEs below are diagnostic; the company score comes from summed predictions and actuals, never their average. Zero-denominator WAPE remains unavailable.</p>
+    {% set share = customer.ranking.get('selected_share', customer.ranking.get('top_five_share')) %}{{ '{:.1f}%'.format(share | float) if share is not none else 'unavailable' }}&mdash;not an assumed 80%.</p>
+  <p class="small text-muted">The remainder includes every unselected/new identity and missing/conflicting attribution. Identities are captured {{ 'Epicor group labels' if group_level else 'customer IDs' }}, not verified historical Planning groups. All methods use identical company-eligible targets and horizons. Component WAPEs below are diagnostic; the company score comes from summed predictions and actuals, never their average. Zero-denominator WAPE remains unavailable.</p>
   <div class="table-responsive"><table class="table table-sm">
-    <thead><tr><th>Selected captured customer ID</th><th>Prior net GBP used for ranking</th></tr></thead><tbody>
-      {% for entry in customer.ranking.customers %}<tr><th>{{ entry.customer_id }}</th><td>{{ '{:,.2f}'.format(entry.net_gbp | float) }}</td></tr>{% endfor %}
+    <thead><tr><th>Selected captured {{ 'group label' if group_level else 'customer ID' }}</th><th>Prior net GBP</th></tr></thead><tbody>
+      {% for entry in customer.ranking.get('selected', customer.ranking.get('customers', [])) %}<tr><th>{{ entry.get('key', entry.get('customer_id')) }}</th><td>{{ '{:,.2f}'.format(entry.net_gbp | float) }}</td></tr>{% endfor %}
     </tbody>
   </table></div>
   <details><summary>Per-stream baseline and learned scores</summary>
@@ -42,4 +44,4 @@
       {% for row in customer.predictions %}<tr><td>{{ row.stream }}</td><td>{{ names[row.model] }}</td><td>{{ row.origin | uk_date }}</td><td>{{ row.target | uk_date }}</td><td>{{ row.lead }}</td><td>{{ '{:,.2f}'.format(row.actual | float) }}</td><td>{{ '{:,.2f}'.format(row.prediction | float) }}</td></tr>{% endfor %}
     </tbody></table></div>
   </details>
-</div></section>
+</div></details>

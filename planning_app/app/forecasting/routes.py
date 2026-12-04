@@ -55,8 +55,14 @@ from .models import (
     ForecastDataDecision, ForecastDataExtract, ForecastDataNote, ForecastDataRecord,
     ForecastBusinessEvent, ForecastExperiment, ForecastFeatureDecision, ForecastReleaseAdjustment, ForecastRowExclusion,
 )
-from .experiments import dependencies_available, launch_experiment, start_experiment
-from .tuning_config import DEFAULT_SEARCH, MODEL_NAMES, SEGMENTATION_MODELS
+from .experiments import (
+    DECISIONS, dependencies_available, diagnose_run, launch_experiment, record_decision, start_experiment,
+    summarise_run, target_options,
+)
+from .tuning_config import (
+    AGGREGATION_LEVELS, DEFAULT_SEARCH, DERIVED_METHODS, MODEL_NAMES, PRIMARY_MODELS, SEGMENTATION_MODELS,
+    TARGET_SCOPES,
+)
 from .services import (
     get_intake_data_readiness,
     get_model_category_names,
@@ -619,24 +625,64 @@ def _tuning_page(form_values=None, extract_id=None):
     defaults = {
         "training_start": "2021-01-04", "tuning_start": "2023-01-02",
         "evaluation_start": "2024-01-01", "evaluation_end": (last_monday - timedelta(days=1)).isoformat(),
-        "window": "expanding", "window_weeks": "104", "horizon": "4", "retrain_every": "4",
+        "window": "expanding", "window_weeks": "104", "horizon": "12", "retrain_every": "4",
         "metric": "wape", "fit_budget": "3000",
-        "models": ["gradient_boosting", "gradient_boosting_seasonal"], "event_types": [],
+        "models": list(PRIMARY_MODELS), "event_types": [],
         "segmentation_model": "",
+        "aggregation_levels": [], "customer_limit": "10", "planned_growth": "", "shutdown_zero": True,
         "search": json.dumps(DEFAULT_SEARCH, indent=2),
+        "name": "", "question": "", "scope": "company", "scope_keys": [], "split_customers": [],
+        "review_periods": "Winter, 12-01, 02-29\nSpring, 03-01, 05-31\nSummer, 06-01, 08-31\nAutumn, 09-01, 11-30",
     }
+    copy_id = request.args.get("copy_from", type=int)
+    source = next((item for item in runs if item.id == copy_id), None) if copy_id else None
+    if form_values is None and source is not None and (source.result or {}).get("schema") == "rolling-v1":
+        # Start a new experiment from an earlier one so each change can be tested in turn.
+        saved = source.result["settings"]
+        defaults.update({key: str(value) for key, value in saved.items()
+                         if key not in ("models", "search", "scope_keys", "review_periods", "aggregation_levels",
+                                        "split_customers")})
+        defaults["models"] = list(saved.get("models", []))
+        defaults["search"] = json.dumps(saved.get("search", DEFAULT_SEARCH), indent=2)
+        defaults["scope_keys"] = list(saved.get("scope_keys", []))
+        defaults["split_customers"] = list(saved.get("split_customers", []))
+        defaults["aggregation_levels"] = list(saved.get(
+            "aggregation_levels", ["customers"] if saved.get("segmentation_model") else [],
+        ))
+        defaults["customer_limit"] = str(saved.get("customer_limit", 5 if saved.get("segmentation_model") else 0))
+        planned = saved.get("planned_growth")
+        defaults["planned_growth"] = "" if planned is None else f"{planned:g}"
+        defaults["shutdown_zero"] = bool(saved.get("shutdown_zero", False))
+        defaults["review_periods"] = "\n".join(
+            f"{item['label']}, {item['start']}, {item['end']}" for item in saved.get("review_periods", [])
+        )
+        defaults["name"] = f"{saved.get('name') or f'Run {source.id}'} (revised)"[:120]
+        defaults["event_types"] = list(source.result.get("event_types", []))
     if form_values is not None:
         defaults.update(form_values.to_dict())
         defaults["models"] = form_values.getlist("models")
         defaults["event_types"] = form_values.getlist("event_types")
+        defaults["shutdown_zero"] = "shutdown_zero" in form_values
+        defaults["split_customers"] = form_values.getlist("split_customers")
+        defaults["aggregation_levels"] = form_values.getlist("aggregation_levels")
+        if "aggregation_controls" not in form_values and "aggregation_levels" not in form_values:
+            defaults["aggregation_levels"] = ["customers"] if form_values.get("segmentation_model") else []
+        defaults["scope_keys"] = form_values.getlist(
+            "scope_groups" if form_values.get("scope") == "customer_group" else "scope_customers"
+        )
+    options = target_options(extract)
+    summaries = {item.id: summarise_run(item.result) for item in runs if item.status == "completed"}
     return render_template(
         "forecasting/tuning.html", title="Tune models", extract=extract, runs=runs, run=run,
         controls=defaults, configurable_models=MODEL_NAMES,
+        primary_models=PRIMARY_MODELS, aggregation_levels=AGGREGATION_LEVELS,
         segmentation_models=SEGMENTATION_MODELS,
-        models=_EXPERIMENT_MODELS | {
-            "gradient_boosting_week": "Gradient boosting + financial week",
-            "gradient_boosting_seasonal": "Gradient boosting + seasonal cycle",
-            "gradient_boosting_events": "Gradient boosting + business events",
+        target_scopes=TARGET_SCOPES, target_options=options,
+        summaries=summaries, decisions=DECISIONS,
+        diagnostics=diagnose_run(run.result) if run and run.status == "completed" else None,
+        derived_methods=DERIVED_METHODS,
+        models=_EXPERIMENT_MODELS | MODEL_NAMES | DERIVED_METHODS | {
+            "customer_sum": "Customer-level total", "customer_group_sum": "Customer-group total",
         },
         can_manage=current_user.has_permission("manage_planning"),
         can_run=current_app.config.get("APP_ENVIRONMENT") != "production",
@@ -719,6 +765,18 @@ def experiment_tuning_start(extract_id: int):
                 raise ValidationError("Choose a supported tuning configuration.")
             rolling_settings = request.form.to_dict()
             rolling_settings["models"] = request.form.getlist("models")
+            if "aggregation_levels" in request.form or request.form.get("aggregation_controls"):
+                rolling_settings["aggregation_levels"] = request.form.getlist("aggregation_levels")
+            if request.form.get("aggregation_controls") and not rolling_settings["aggregation_levels"]:
+                rolling_settings["segmentation_model"] = ""
+            scope = request.form.get("scope", "company")
+            rolling_settings["scope_keys"] = (
+                request.form.getlist("scope_groups") if scope == "customer_group"
+                else request.form.getlist("scope_customers") if scope == "customers" else []
+            )
+            rolling_settings.pop("scope_groups", None)
+            rolling_settings.pop("scope_customers", None)
+            rolling_settings["split_customers"] = request.form.getlist("split_customers")
         shutdown_periods = []
         for line in request.form.get("shutdown_periods", "").splitlines():
             if not line.strip():
@@ -755,6 +813,22 @@ def experiment_tuning_start(extract_id: int):
         db.session.commit()
         flash(run.error, "danger")
     return redirect(url_for("forecasting.experiment_tuning", extract_id=extract_id, run_id=run.id))
+
+
+@forecasting_bp.post("/experiments/runs/<int:run_id>/decision")
+@login_required
+@permission_required("view_planning")
+@permission_required("manage_planning")
+def experiment_decision(run_id: int):
+    run = ForecastExperiment.query.get_or_404(run_id)
+    try:
+        record_decision(run, request.form, current_user)
+    except ValidationError as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+    else:
+        flash("Decision recorded against this experiment.", "success")
+    return redirect(url_for("forecasting.experiment_tuning", extract_id=run.extract_id, run_id=run.id))
 
 
 @forecasting_bp.route("/data-readiness")
