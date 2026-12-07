@@ -1223,3 +1223,39 @@ history. The week-1 result rests on 2 forecast pairs.
   December to the end of January, combined elsewhere).
 - Re-test the split and the event model after the 2026/27 sale has been
   observed.
+
+### Prospective evaluation: proposed first test contract
+
+The retrospective evidence supports a narrow test, not a choice of operational
+default. For the first prospective weekly-GBP cohort, keep the candidate set to
+the **Combined** forecast and its **same-week-last-year** benchmark. Do not add
+the split, event model, individual learned models, plan scenario or new tuning
+variants to this cohort. The split remains a December–January view; the
+growth-adjusted last-year method remains a separate four-week planning
+candidate and must not be judged on the weekly monitoring score.
+
+Before issuing either method, freeze the target definition, issue lead and
+cadence, forecast source-extract hash, method labels and acceptance rules. Issue
+both methods for the same target weeks at the same fixed lead, with one entry
+per method-target pair. The monitoring page selects the latest issue for a
+method-target pair, so revisions under the same label would replace earlier
+entries in the scored view. A changed method belongs in a separately named
+cohort and must not be substituted after results are seen.
+
+Score only identical target weeks with complete, usable, unflagged actuals.
+The primary measure is paired weekly WAPE; also report MAE and signed bias.
+The proposed statistical pass rule is lower WAPE for Combined and an upper
+bound below zero for the 95% paired, 8-week block-bootstrap interval of
+`Combined WAPE - same-week-last-year WAPE`, using 2,000 deterministic
+resamples, after at least 52 eligible target weeks spanning a full financial
+year. Do not stop early or retune during this period. If the interval overlaps
+zero, or if Combined has greater absolute bias than the benchmark, the test
+has not passed; retain the benchmark and report the result as inconclusive or
+a guardrail failure.
+
+This is a proposed evaluation rule, not approval to use Combined operationally.
+Project 1's decision horizon and business tolerance for forecast error are not
+yet agreed, and prospective monitoring does not yet calculate the paired
+bootstrap interval. Freeze those business choices and add the interval to
+monitoring before starting the cohort. The separate four-week planning
+candidate needs its own aggregation and acceptance protocol.

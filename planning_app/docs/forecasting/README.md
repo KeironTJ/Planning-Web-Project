@@ -56,6 +56,15 @@ completed runs that need a compact display cache, then run the command without
 `--dry-run` to backfill it. This adds derived summaries without changing saved
 predictions.
 
+Before the next prospective cohort, freeze the target, issue lead, cadence,
+candidate labels and acceptance rules. The proposed first weekly-GBP test
+compares Combined with same-week-last-year; it does not include the separate
+four-week planning candidate or other model variants. See the
+[prospective evaluation protocol](approach.md#prospective-evaluation-proposed-first-test-contract).
+This proposal is not operational approval, and no new issue should enter that
+cohort until the decision horizon is agreed and monitoring can calculate the
+paired accuracy interval.
+
 The browser will support:
 
 1. Selecting sources, history windows, customer groups, and product categories.
