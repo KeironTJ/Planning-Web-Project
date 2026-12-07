@@ -1255,8 +1255,22 @@ longer lead, evaluate that lead separately rather than generalizing the
 one-week result. Retrospective scores pooled across a 12-week horizon do not
 establish which single lead is operationally best.
 
+**Business accuracy objective.** The desired forecast is within 10% of actual.
+For the proposed weekly cohort, interpret this provisionally as an absolute
+error no greater than 10% of the absolute actual weekly GBP value. For example,
+an actual of £100,000 gives a £90,000–£110,000 target range. Report the number
+and proportion of eligible, nonzero-actual weeks within that range, as well as
+the size and direction of misses. A zero actual has no meaningful percentage
+error: report its GBP error separately instead of dividing by zero. The
+minimum acceptable proportion of weeks within 10%, and the consequences of
+over- versus under-forecasting, remain to be agreed. A missed week is not
+automatically a failed cohort under this proposal. Monitoring does not yet
+calculate the 10% hit rate.
+
 Score only identical target weeks with complete, usable, unflagged actuals.
 The primary measure is paired weekly WAPE; also report MAE and signed bias.
+Aggregate WAPE is not the proportion of weeks within 10%, nor does a WAPE at
+or below 10% mean that every weekly forecast met the objective.
 The proposed statistical pass rule is lower WAPE for Combined and an upper
 bound below zero for the 95% paired, 8-week block-bootstrap interval of
 `Combined WAPE - same-week-last-year WAPE`, using 2,000 deterministic
@@ -1271,10 +1285,8 @@ Prospective monitoring now calculates the paired interval for the exact method
 labels `Combined` and `same-week-last-year`, once there are at least 52 shared
 eligible target weeks spanning a full financial year at one fixed issue lead.
 The statistical rule is suitable for a shadow evaluation, but it does not set
-an absolute business tolerance. Do not invent a weekly GBP/WAPE ceiling from
-retrospective model scores: before operational use, the planning owner must
-define what weekly over- and under-forecast errors are acceptable in GBP and
-how those errors affect decisions. Passing the comparison alone is not
-approval. The seven-day schedule above remains a recommendation until agreed;
-the separate four-week planning candidate needs its own aggregation and
-acceptance protocol.
+an operational acceptance rule for the 10% objective. Before operational use,
+agree how often the objective must be met and how over- and under-forecast
+errors affect decisions. Passing the comparison alone is not approval. The
+seven-day schedule above remains a recommendation until agreed; the separate
+four-week planning candidate needs its own aggregation and acceptance protocol.

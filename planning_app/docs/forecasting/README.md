@@ -69,10 +69,11 @@ a proposal: freeze the target, lead, cadence, source extract and acceptance
 rules before entering the cohort. See the
 [prospective evaluation protocol](approach.md#prospective-evaluation-proposed-first-test-contract).
 
-The paired statistical rule can assess a shadow cohort, but it does not define
-an acceptable absolute error for business decisions. Do not use the forecast
-operationally until the planning owner has set an acceptable weekly GBP error
-tolerance and considered the impact of over- versus under-forecasting.
+The desired business accuracy is within 10% of actual, provisionally interpreted
+per eligible nonzero-actual week. This is separate from aggregate WAPE; the
+monitoring page does not yet calculate the proportion of weeks within 10%.
+Before operational use, agree how often that weekly objective must be met and
+consider the impact of over- versus under-forecasting.
 
 The browser will support:
 
