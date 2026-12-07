@@ -1245,6 +1245,16 @@ interval if the two methods differ on a target or if the cohort uses more than
 one lead. A changed method belongs in a separately named cohort and must not be
 substituted after results are seen.
 
+**Provisional schedule recommendation (not yet frozen).** Start with a
+weekly-loading cohort: issue once each Monday at a fixed time for the week
+starting the following Monday, giving both methods a seven-calendar-day lead
+from the same saved extract. This is a narrow first test, consistent with the
+initial near-term proposal; it does not validate the full Project 1 horizon of
+up to 12 weeks. If the intended decision is capacity or S&OP planning at a
+longer lead, evaluate that lead separately rather than generalizing the
+one-week result. Retrospective scores pooled across a 12-week horizon do not
+establish which single lead is operationally best.
+
 Score only identical target weeks with complete, usable, unflagged actuals.
 The primary measure is paired weekly WAPE; also report MAE and signed bias.
 The proposed statistical pass rule is lower WAPE for Combined and an upper
@@ -1260,7 +1270,11 @@ This is a proposed evaluation rule, not approval to use Combined operationally.
 Prospective monitoring now calculates the paired interval for the exact method
 labels `Combined` and `same-week-last-year`, once there are at least 52 shared
 eligible target weeks spanning a full financial year at one fixed issue lead.
-Project 1's decision horizon and business tolerance for forecast error are not
-yet agreed. Freeze those business choices before starting the cohort. The
-separate four-week planning candidate needs its own aggregation and acceptance
-protocol.
+The statistical rule is suitable for a shadow evaluation, but it does not set
+an absolute business tolerance. Do not invent a weekly GBP/WAPE ceiling from
+retrospective model scores: before operational use, the planning owner must
+define what weekly over- and under-forecast errors are acceptable in GBP and
+how those errors affect decisions. Passing the comparison alone is not
+approval. The seven-day schedule above remains a recommendation until agreed;
+the separate four-week planning candidate needs its own aggregation and
+acceptance protocol.

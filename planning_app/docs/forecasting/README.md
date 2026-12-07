@@ -60,13 +60,19 @@ completed runs that need a compact display cache, then run the command without
 `--dry-run` to backfill it. This adds derived summaries without changing saved
 predictions.
 
-Before the next prospective cohort, freeze the target, issue lead, cadence,
-candidate labels and acceptance rules. The proposed first weekly-GBP test
-compares Combined with same-week-last-year; it does not include the separate
-four-week planning candidate or other model variants. See the
+The provisional schedule recommendation is one issue each Monday for the
+following Monday's target week (seven calendar days ahead), comparing only
+`Combined` with `same-week-last-year`. This tests near-term weekly loading, not
+the full Project 1 horizon of up to 12 weeks; the longer-lead and separate
+four-week planning candidates need their own evaluation. This schedule remains
+a proposal: freeze the target, lead, cadence, source extract and acceptance
+rules before entering the cohort. See the
 [prospective evaluation protocol](approach.md#prospective-evaluation-proposed-first-test-contract).
-This proposal is not operational approval, and no new issue should enter that
-cohort until the decision horizon and business error tolerance are agreed.
+
+The paired statistical rule can assess a shadow cohort, but it does not define
+an acceptable absolute error for business decisions. Do not use the forecast
+operationally until the planning owner has set an acceptable weekly GBP error
+tolerance and considered the impact of over- versus under-forecasting.
 
 The browser will support:
 
