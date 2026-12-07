@@ -34,7 +34,7 @@
   {% if monitoring.summaries %}
   <section class="card mb-3"><div class="card-body">
     <h2 class="h5">Results by candidate method</h2>
-    <p class="small text-muted">MAE is average absolute GBP error. WAPE is total absolute error divided by total absolute actuals. Positive bias means overforecast. Only eligible matched weeks contribute.</p>
+    <p class="small text-muted">MAE is average absolute GBP error. WAPE is total absolute error divided by total absolute actuals. Positive bias means overforecast. Each method uses its own eligible weeks; the paired comparison below uses common weeks at the same fixed lead.</p>
     <div class="table-responsive"><table class="table table-sm table-striped align-middle">
       <thead><tr><th>Method</th><th class="text-end">Scored weeks</th><th class="text-end">Pending</th><th class="text-end">Excluded</th><th class="text-end">MAE GBP</th><th class="text-end">WAPE</th><th class="text-end">Bias GBP</th></tr></thead>
       <tbody>{% for summary in monitoring.summaries %}
@@ -55,9 +55,10 @@
   {% set comparison = monitoring.paired_comparison %}
   <section class="card mb-3"><div class="card-body">
     <h2 class="h5">Paired prospective comparison</h2>
-    <p class="small text-muted">Compares only shared eligible target weeks for the exact method labels <strong>{{ comparison.candidate_method }}</strong> and <strong>{{ comparison.benchmark_method }}</strong>. The 95% interval resamples 8-week calendar blocks 2,000 times with a fixed seed; a negative WAPE difference favors Combined. It is descriptive evidence, not operational approval.</p>
+    <p class="small text-muted">Compares only shared eligible target weeks for the exact method labels <strong>{{ comparison.candidate_method }}</strong> and <strong>{{ comparison.benchmark_method }}</strong>, issued at one fixed lead across the cohort. The 95% interval resamples 8-week calendar blocks 2,000 times with a fixed seed; a negative WAPE difference favors Combined. It is descriptive evidence, not operational approval.</p>
     <p class="mb-1"><strong>Paired eligible weeks:</strong> {{ comparison.paired_weeks }}</p>
     {% if comparison.ci_low is not none %}
+    <p class="mb-1"><strong>Fixed issue lead:</strong> {{ comparison.issue_lead_days }} days before target week</p>
     <p class="mb-1"><strong>Combined WAPE:</strong> {{ '{:.2f}%'.format(comparison.candidate_wape) }} · <strong>Same-week-last-year WAPE:</strong> {{ '{:.2f}%'.format(comparison.benchmark_wape) }}</p>
     <p class="mb-0"><strong>WAPE difference (Combined − benchmark):</strong> {{ '{:+.2f}'.format(comparison.difference) }} percentage points · <strong>95% paired block-bootstrap interval:</strong> [{{ '{:+.2f}'.format(comparison.ci_low) }}, {{ '{:+.2f}'.format(comparison.ci_high) }}]</p>
     {% elif comparison.reason %}
@@ -69,19 +70,20 @@
     <h2 class="h5">Latest issued forecast per method and target</h2>
     <p class="small text-muted">Earlier re-issues remain in the issued forecast log. Monitoring scores only the latest entry for each method/week; no model is automatically selected or promoted.</p>
     <div class="table-responsive"><table class="table table-sm table-striped align-middle">
-      <thead><tr><th>Target week</th><th>Method</th><th>Issued UTC</th><th class="text-end">Forecast GBP</th><th class="text-end">Actual GBP</th><th class="text-end">Error GBP</th><th>Status</th><th>Source</th></tr></thead>
+      <thead><tr><th>Target week</th><th>Method</th><th>Issued UTC</th><th class="text-end">Lead days</th><th class="text-end">Forecast GBP</th><th class="text-end">Actual GBP</th><th class="text-end">Error GBP</th><th>Status</th><th>Source</th></tr></thead>
       <tbody>{% for entry in monitoring.entries %}
       <tr>
         <th>{{ entry.target_week_start | uk_date }}</th>
         <td>{{ entry.method }}</td>
         <td>{{ entry.issued_at | utcfmt('uk-datetime') }}</td>
+        <td class="text-end">{{ entry.issue_lead_days }}</td>
         <td class="text-end">{{ '{:,.2f}'.format(entry.forecast_gbp) }}</td>
         <td class="text-end">{{ '{:,.2f}'.format(entry.actual_gbp) if entry.actual_gbp is not none else '—' }}</td>
         <td class="text-end">{{ '{:+,.2f}'.format(entry.error_gbp) if entry.error_gbp is not none else '—' }}</td>
         <td>{{ entry.status }}</td>
         <td><span>Extract {{ entry.source_extract_id }}</span>{% if entry.experiment_id %}<div class="small text-muted">Run {{ entry.experiment_id }}</div>{% endif %}<code class="small text-break">{{ entry.extract_hash }}</code></td>
       </tr>
-      {% else %}<tr><td colspan="8">No issued forecasts have been recorded.</td></tr>{% endfor %}</tbody>
+      {% else %}<tr><td colspan="9">No issued forecasts have been recorded.</td></tr>{% endfor %}</tbody>
     </table></div>
   </div></section>
   {% endif %}

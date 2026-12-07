@@ -30,15 +30,27 @@ def _paired_wape_interval(scored_by_method: dict) -> dict | None:
 
     candidate = scored_by_method[candidate_name]
     benchmark = scored_by_method[benchmark_name]
-    paired_targets = sorted(candidate.keys() & benchmark.keys())
+    common_targets = sorted(candidate.keys() & benchmark.keys())
+    lead_mismatch_weeks = sum(
+        candidate[target][2] != benchmark[target][2] for target in common_targets
+    )
+    paired_targets = [
+        target for target in common_targets
+        if candidate[target][2] == benchmark[target][2]
+    ]
     paired = [
-        (target, candidate[target][0], benchmark[target][0], candidate[target][1])
+        (
+            target, candidate[target][0], benchmark[target][0],
+            candidate[target][1], candidate[target][2],
+        )
         for target in paired_targets
     ]
     result = {
         "candidate_method": candidate_name,
         "benchmark_method": benchmark_name,
         "paired_weeks": len(paired),
+        "issue_lead_days": None,
+        "lead_mismatch_weeks": lead_mismatch_weeks,
         "candidate_wape": None,
         "benchmark_wape": None,
         "difference": None,
@@ -48,17 +60,31 @@ def _paired_wape_interval(scored_by_method: dict) -> dict | None:
         "reason": None,
     }
 
+    if lead_mismatch_weeks:
+        result["reason"] = (
+            f"{lead_mismatch_weeks} shared target week(s) were issued at different "
+            "leads; the paired interval requires the same lead for both methods."
+        )
+        return result
     if not paired:
         result["reason"] = "No identical eligible target weeks are available."
         return result
 
-    actual_volume = sum(abs(actual) for _, _, _, actual in paired)
+    issue_leads = {lead_days for _, _, _, _, lead_days in paired}
+    if len(issue_leads) != 1:
+        result["reason"] = (
+            "The paired interval requires one fixed issue lead across the cohort."
+        )
+        return result
+    result["issue_lead_days"] = issue_leads.pop()
+
+    actual_volume = sum(abs(actual) for _, _, _, actual, _ in paired)
     if not actual_volume:
         result["reason"] = "Paired weeks have no positive actual GBP volume."
         return result
 
-    candidate_error = sum(abs(forecast - actual) for _, forecast, _, actual in paired)
-    benchmark_error = sum(abs(forecast - actual) for _, _, forecast, actual in paired)
+    candidate_error = sum(abs(forecast - actual) for _, forecast, _, actual, _ in paired)
+    benchmark_error = sum(abs(forecast - actual) for _, _, forecast, actual, _ in paired)
     result.update(
         candidate_wape=100 * candidate_error / actual_volume,
         benchmark_wape=100 * benchmark_error / actual_volume,
@@ -96,7 +122,7 @@ def _paired_wape_interval(scored_by_method: dict) -> dict | None:
             float(abs(benchmark_forecast - actual)),
             float(abs(actual)),
         )
-        for target, candidate_forecast, benchmark_forecast, actual in paired
+        for target, candidate_forecast, benchmark_forecast, actual, _ in paired
     }
     prefix = [(0, 0, 0)]
     for offset in range(span_weeks):
@@ -143,7 +169,10 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
             issued_at = issued_at.replace(tzinfo=timezone.utc)
         if issued_at.date() >= entry.target_week_start:
             continue
-        latest.setdefault((entry.method, entry.target_week_start), entry)
+        issue_lead_days = (entry.target_week_start - issued_at.date()).days
+        latest.setdefault(
+            (entry.method, entry.target_week_start), (entry, issue_lead_days),
+        )
 
     fields_available = REQUIRED_FIELDS.issubset(actual_extract.source_settings.get("fields", ()))
     actual_weeks = {}
@@ -162,7 +191,7 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
     pairs_by_method = defaultdict(list)
     scored_by_method = defaultdict(dict)
     counts_by_method = defaultdict(lambda: {"recorded": 0, "scored": 0, "pending": 0, "excluded": 0})
-    for (method, _), entry in sorted(
+    for (method, _), (entry, issue_lead_days) in sorted(
         latest.items(), key=lambda item: (item[0][1], item[0][0]),
     ):
         counts = counts_by_method[method]
@@ -192,7 +221,9 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
             status = "Scored"
             counts["scored"] += 1
             pairs_by_method[method].append((entry.forecast_gbp, actual))
-            method_scores[entry.target_week_start] = (entry.forecast_gbp, actual)
+            method_scores[entry.target_week_start] = (
+                entry.forecast_gbp, actual, issue_lead_days,
+            )
         details.append({
             "method": method,
             "target_week_start": entry.target_week_start,
@@ -201,6 +232,7 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
             "error_gbp": error,
             "status": status,
             "issued_at": entry.issued_at,
+            "issue_lead_days": issue_lead_days,
             "extract_hash": entry.extract_hash,
             "source_extract_id": entry.extract_id,
             "experiment_id": entry.experiment_id,

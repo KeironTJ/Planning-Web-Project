@@ -20,9 +20,9 @@ def test_paired_wape_interval_is_deterministic_and_uses_shared_weeks_only():
     for offset in range(weeks):
         target = first_week + timedelta(weeks=offset)
         actual = Decimal(1000 + offset * 10)
-        combined[target] = (actual + Decimal(30 + offset % 5), actual)
-        benchmark[target] = (actual + Decimal(100 + offset % 7), actual)
-    benchmark[end] = (Decimal("1200"), Decimal("1100"))
+        combined[target] = (actual + Decimal(30 + offset % 5), actual, 7)
+        benchmark[target] = (actual + Decimal(100 + offset % 7), actual, 7)
+    benchmark[end] = (Decimal("1200"), Decimal("1100"), 7)
     methods = {
         "Combined": combined,
         "same-week-last-year": benchmark,
@@ -31,8 +31,55 @@ def test_paired_wape_interval_is_deterministic_and_uses_shared_weeks_only():
     interval = _paired_wape_interval(methods)
     assert interval == _paired_wape_interval(methods)
     assert interval["paired_weeks"] == weeks
+    assert interval["issue_lead_days"] == 7
     assert interval["resamples"] == 2000
     assert interval["ci_high"] < 0
+
+
+def test_paired_wape_interval_rejects_different_issue_leads():
+    start = financial_year_start(2027)
+    end = financial_year_start(2028)
+    weeks = (end - start).days // 7
+    combined = {}
+    benchmark = {}
+    for offset in range(weeks):
+        target = start + timedelta(weeks=offset)
+        actual = Decimal("1000")
+        combined[target] = (actual + Decimal("50"), actual, 7)
+        benchmark[target] = (actual + Decimal("100"), actual, 14)
+
+    interval = _paired_wape_interval({
+        "Combined": combined,
+        "same-week-last-year": benchmark,
+    })
+
+    assert interval["paired_weeks"] == 0
+    assert interval["lead_mismatch_weeks"] == weeks
+    assert interval["ci_low"] is None
+    assert "different leads" in interval["reason"]
+
+
+def test_paired_wape_interval_rejects_mixed_lead_across_cohort():
+    start = financial_year_start(2027)
+    end = financial_year_start(2028)
+    weeks = (end - start).days // 7
+    combined = {}
+    benchmark = {}
+    for offset in range(weeks):
+        target = start + timedelta(weeks=offset)
+        actual = Decimal("1000")
+        lead_days = 7 if offset else 14
+        combined[target] = (actual + Decimal("50"), actual, lead_days)
+        benchmark[target] = (actual + Decimal("100"), actual, lead_days)
+
+    interval = _paired_wape_interval({
+        "Combined": combined,
+        "same-week-last-year": benchmark,
+    })
+
+    assert interval["paired_weeks"] == weeks
+    assert interval["ci_low"] is None
+    assert "one fixed issue lead" in interval["reason"]
 
 
 def test_paired_wape_interval_waits_for_full_financial_year():
@@ -46,8 +93,8 @@ def test_paired_wape_interval_waits_for_full_financial_year():
     for offset in range(1, weeks + 1):
         target = first_week + timedelta(weeks=offset)
         actual = Decimal("1000")
-        combined[target] = (actual + Decimal("50"), actual)
-        benchmark[target] = (actual + Decimal("100"), actual)
+        combined[target] = (actual + Decimal("50"), actual, 7)
+        benchmark[target] = (actual + Decimal("100"), actual, 7)
 
     interval = _paired_wape_interval({
         "Combined": combined,
@@ -158,6 +205,8 @@ def test_monitoring_uses_latest_issue_and_scores_only_usable_complete_actuals(
     assert "No actual week in selected extract" in html
     assert "Paired prospective comparison" in html
     assert "requires at least 52 paired eligible target weeks" in html
+    assert "Lead days" in html
+    assert '<td class="text-end">29</td>' in html
     assert "90,000.00" not in html
     assert extract.content_hash in html
 

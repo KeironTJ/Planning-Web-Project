@@ -1239,8 +1239,11 @@ cadence, forecast source-extract hash, method labels and acceptance rules. Issue
 both methods for the same target weeks at the same fixed lead, with one entry
 per method-target pair. The monitoring page selects the latest issue for a
 method-target pair, so revisions under the same label would replace earlier
-entries in the scored view. A changed method belongs in a separately named
-cohort and must not be substituted after results are seen.
+entries in the scored view. Monitoring derives each issue lead in calendar days
+from the issue timestamp and target-week start; it withholds the paired
+interval if the two methods differ on a target or if the cohort uses more than
+one lead. A changed method belongs in a separately named cohort and must not be
+substituted after results are seen.
 
 Score only identical target weeks with complete, usable, unflagged actuals.
 The primary measure is paired weekly WAPE; also report MAE and signed bias.
@@ -1256,7 +1259,8 @@ a guardrail failure.
 This is a proposed evaluation rule, not approval to use Combined operationally.
 Prospective monitoring now calculates the paired interval for the exact method
 labels `Combined` and `same-week-last-year`, once there are at least 52 shared
-eligible target weeks spanning a full financial year. Project 1's decision
-horizon and business tolerance for forecast error are not yet agreed. Freeze
-those business choices before starting the cohort. The separate four-week
-planning candidate needs its own aggregation and acceptance protocol.
+eligible target weeks spanning a full financial year at one fixed issue lead.
+Project 1's decision horizon and business tolerance for forecast error are not
+yet agreed. Freeze those business choices before starting the cohort. The
+separate four-week planning candidate needs its own aggregation and acceptance
+protocol.
