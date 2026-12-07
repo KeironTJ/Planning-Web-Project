@@ -37,7 +37,7 @@ def test_issued_forecasts_are_timestamped_provenanced_and_append_only(
     run = ForecastExperiment(
         extract_id=extract.id, extract_hash=extract.content_hash,
         requested_at=datetime.now(timezone.utc), finished_at=datetime.now(timezone.utc),
-        status="completed", result={"kind": "tuning", "schema": "rolling-v1"},
+        status="completed", kind="tuning", result={"kind": "tuning", "schema": "rolling-v1"},
     )
     db_session.add(run)
     db_session.commit()
@@ -121,7 +121,7 @@ def test_issued_forecast_run_must_be_completed_rolling_run_from_same_extract(
     run = ForecastExperiment(
         extract_id=other_extract.id, extract_hash=other_extract.content_hash,
         requested_at=datetime.now(timezone.utc), finished_at=datetime.now(timezone.utc),
-        status="completed", result={"kind": "tuning", "schema": "rolling-v1"},
+        status="completed", kind="tuning", result={"kind": "tuning", "schema": "rolling-v1"},
     )
     db_session.add(run)
     db_session.commit()

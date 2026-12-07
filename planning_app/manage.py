@@ -84,6 +84,19 @@ def seed_db():
         click.echo("Database seeded with default roles and permissions.")
 
 
+@app.cli.command("cache-forecast-run-summaries")
+@click.option("--dry-run", is_flag=True, help="Report how many completed runs need summaries.")
+def cache_forecast_run_summaries(dry_run):
+    """Backfill compact tuning-log summaries for completed historical runs."""
+    from app.forecasting.experiments import backfill_display_summaries
+
+    with app.app_context():
+        count = backfill_display_summaries(dry_run=dry_run)
+        click.echo(
+            f"{count} completed experiment summaries {'need caching' if dry_run else 'cached'}."
+        )
+
+
 @app.cli.command("list-users")
 def list_users():
     """List all users in the system."""

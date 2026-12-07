@@ -49,7 +49,12 @@ issue timestamp, source-extract hash and optional rolling-run reference; it
 does not generate forecasts or approve a candidate. Monitoring matches those
 entries to completed, usable weeks in a selected saved extract; incomplete,
 missing and quality-flagged weeks are not scored. Automated forecasts and
-uncertainty intervals remain future work.
+prospective forecast uncertainty intervals remain future work. After applying
+the forecast-summary migration, run
+`python manage.py cache-forecast-run-summaries --dry-run` to count existing
+completed runs that need a compact display cache, then run the command without
+`--dry-run` to backfill it. This adds derived summaries without changing saved
+predictions.
 
 The browser will support:
 

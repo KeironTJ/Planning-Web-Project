@@ -14,7 +14,7 @@ from io import StringIO
 from flask import Response, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 from sqlalchemy import func, true, tuple_
-from sqlalchemy.orm import lazyload
+from sqlalchemy.orm import defer, lazyload
 
 from app.core.decorators import permission_required
 from app.core.exceptions import NotFoundError, ValidationError
@@ -621,10 +621,11 @@ def _tuning_page(form_values=None, extract_id=None):
         else ForecastDataExtract.query.order_by(ForecastDataExtract.id.desc()).first()
     )
     runs = (
-        ForecastExperiment.query.filter_by(extract_id=extract.id).order_by(ForecastExperiment.id.desc()).all()
+        ForecastExperiment.query.options(defer(ForecastExperiment.result))
+        .filter_by(extract_id=extract.id).order_by(ForecastExperiment.id.desc()).all()
         if extract else []
     )
-    runs = [item for item in runs if (item.result or {}).get("kind") == "tuning"]
+    runs = [item for item in runs if item.kind == "tuning"]
     run_id = request.args.get("run_id", type=int)
     if "run_id" in request.args and (run_id is None or run_id < 1):
         abort(400, description="Choose a valid tuning run.")
@@ -701,7 +702,14 @@ def _tuning_page(form_values=None, extract_id=None):
             "scope_groups" if form_values.get("scope") == "customer_group" else "scope_customers"
         )
     options = target_options(extract)
-    summaries = {item.id: summarise_run(item.result) for item in runs if item.status == "completed"}
+    summaries = {}
+    for item in runs:
+        if item.status != "completed":
+            continue
+        if item.display_summary is not None:
+            summaries[item.id] = item.display_summary.get("scorecard")
+        else:
+            summaries[item.id] = summarise_run(item.result)
     paired_intervals = {}
     if run and run.status == "completed" and (run.result or {}).get("schema") == "rolling-v1":
         summary = summaries.get(run.id)

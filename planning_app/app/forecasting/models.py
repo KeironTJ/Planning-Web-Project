@@ -324,7 +324,9 @@ class ForecastExperiment(db.Model):
     status = db.Column(db.String(20), nullable=False)
     active_key = db.Column(db.String(20), unique=True)
     error = db.Column(db.Text)
+    kind = db.Column(db.String(20))
     result = db.Column(db.JSON)
+    display_summary = db.Column(db.JSON)
 
 
 class ForecastIssuedPrediction(db.Model):

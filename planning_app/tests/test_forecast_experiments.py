@@ -11,7 +11,9 @@ from alembic.operations import Operations
 
 from app.core.exceptions import ValidationError
 from app.forecasting.data_quality import delete_unreviewed_extract
-from app.forecasting.experiments import _execute_experiment, start_experiment
+from app.forecasting.experiments import (
+    _execute_experiment, backfill_display_summaries, start_experiment,
+)
 from app.forecasting.models import ForecastBusinessEvent, ForecastDataExtract, ForecastDataRecord, ForecastExperiment
 from app.forecasting.weekly_intake import REQUIRED_FIELDS
 from app.planning.workorder_plan.models import CustomerGroup
@@ -109,6 +111,7 @@ def test_tuning_run_is_separate_from_comparisons_and_respects_permissions(
     db_session.expire_all()
     run = db_session.get(ForecastExperiment, run.id)
     assert run.status == "completed" and run.active_key is None
+    assert run.kind == "tuning" and run.display_summary is not None
     assert periods_seen[0][0].isoformat() == "2026-12-21"
 
     client.get("/auth/logout")
@@ -246,11 +249,11 @@ def test_performance_history_scores_only_common_unchanged_actuals(
     now = datetime.now(timezone.utc)
     first = ForecastExperiment(
         extract_id=baseline_extract.id, extract_hash=baseline_extract.content_hash,
-        requested_at=now, finished_at=now, status="completed", result=before,
+        requested_at=now, finished_at=now, status="completed", kind="comparison", result=before,
     )
     second = ForecastExperiment(
         extract_id=candidate_extract.id, extract_hash=candidate_extract.content_hash,
-        requested_at=now, finished_at=now, status="completed", result=after,
+        requested_at=now, finished_at=now, status="completed", kind="comparison", result=after,
     )
     db_session.add_all([first, second])
     db_session.commit()
@@ -290,7 +293,7 @@ def test_performance_history_empty_and_single_run(db_session, client, viewer_use
     now = datetime.now(timezone.utc)
     run = ForecastExperiment(
         extract_id=extract.id, extract_hash=extract.content_hash,
-        requested_at=now, finished_at=now, status="completed", result=sample_result(),
+        requested_at=now, finished_at=now, status="completed", kind="comparison", result=sample_result(),
     )
     db_session.add(run)
     db_session.commit()
@@ -348,6 +351,64 @@ def test_experiment_migration_round_trip():
             assert "forecast_experiments" in sa.inspect(conn).get_table_names()
             migration["downgrade"]()
             assert "forecast_experiments" not in sa.inspect(conn).get_table_names()
+
+
+def test_summary_cache_migration_backfills_experiment_kind():
+    path = Path(__file__).parents[1] / "migrations" / "versions" / "4f21c9a7d630_cache_forecast_experiment_summaries.py"
+    migration = runpy.run_path(str(path))
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as conn:
+        experiments = sa.Table(
+            "forecast_experiments", sa.MetaData(),
+            sa.Column("id", sa.Integer, primary_key=True),
+            sa.Column("result", sa.JSON),
+        )
+        experiments.create(conn)
+        conn.execute(experiments.insert(), [
+            {"id": 1, "result": {"kind": "tuning", "schema": "rolling-v1"}},
+            {"id": 2, "result": {"kind": "comparison"}},
+        ])
+        with Operations.context(MigrationContext.configure(conn)):
+            migration["upgrade"]()
+            cached = conn.execute(sa.text(
+                "SELECT id, kind, display_summary FROM forecast_experiments ORDER BY id"
+            )).all()
+            assert [(row.id, row.kind, row.display_summary) for row in cached] == [
+                (1, "tuning", None), (2, "comparison", None),
+            ]
+            migration["downgrade"]()
+            assert {column["name"] for column in sa.inspect(conn).get_columns("forecast_experiments")} == {
+                "id", "result",
+            }
+
+
+def test_display_summary_backfill_is_idempotent(db_session):
+    extract = saved_extract(db_session)
+    run = ForecastExperiment(
+        extract_id=extract.id, extract_hash=extract.content_hash,
+        requested_at=datetime.now(timezone.utc), finished_at=datetime.now(timezone.utc),
+        status="completed", kind=None,
+        result={
+            "kind": "legacy-kind", "schema": "rolling-v1",
+            "settings": {"name": "Legacy run", "horizon": 1},
+            "scores": [{
+                "model": "seasonal_naive", "variant": "Baseline", "group": "Overall",
+                "wape": 10.0, "mae": 5.0, "bias": 0.0, "pairs": 1, "weeks": 1,
+            }],
+            "predictions": [],
+        },
+    )
+    db_session.add(run)
+    db_session.commit()
+
+    assert backfill_display_summaries(dry_run=True) == 1
+    assert run.display_summary is None
+    assert backfill_display_summaries() == 1
+    db_session.refresh(run)
+    assert run.kind == "tuning"
+    assert run.display_summary["settings"]["name"] == "Legacy run"
+    assert run.display_summary["scorecard"]["winner"]["model"] == "seasonal_naive"
+    assert backfill_display_summaries() == 0
 
 
 def test_business_event_permissions_validation_and_version_history(db_session, client, planner_user, viewer_user):
@@ -648,6 +709,7 @@ def test_scoped_experiment_with_review_periods_records_a_decision_and_can_be_rev
     run = db_session.get(ForecastExperiment, run.id)
     assert run.result["decision"]["decision"] == "reject"
     assert [item["decision"] for item in run.result["decision_history"]] == ["investigate", "reject"]
+    assert run.display_summary["decision"]["decision"] == "reject"
     assert AuditLog.query.filter_by(action="forecast_experiment_decision").count() == 2
     html = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}").get_data(as_text=True)
     assert "Worse than baseline overall." in html and "Earlier decisions (1)" in html

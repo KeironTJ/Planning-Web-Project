@@ -47,7 +47,7 @@
     <p class="small text-muted">Each completed run against the seasonal (same financial week last year) baseline on its own matched forecast pairs. Positive skill means less weekly error than that baseline. Runs with different targets, dates or horizons are not directly comparable; compare like with like.</p>
     <div class="table-responsive"><table class="table table-sm align-middle">
       <thead><tr><th>Run</th><th>Experiment / question</th><th>Target / build</th><th class="text-end">Horizon</th><th>Best method</th><th class="text-end">Weekly WAPE</th><th class="text-end">4-week WAPE</th><th class="text-end">Skill vs last year</th><th>Decision</th><th></th></tr></thead>
-      <tbody>{% for item in logged %}{% set summary = summaries.get(item.id) %}{% set settings = (item.result or {}).get('settings', {}) %}<tr{% if run and item.id == run.id %} class="table-active"{% endif %}>
+      <tbody>{% for item in logged %}{% set summary = summaries.get(item.id) %}{% set display = item.display_summary or {} %}{% set settings = display.get('settings', {}) %}<tr{% if run and item.id == run.id %} class="table-active"{% endif %}>
         <td><a href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id, run_id=item.id) }}">{{ item.id }}</a></td>
         <td>{{ settings.get('name') or 'Unnamed' }}{% if settings.get('question') %}<div class="small text-muted">{{ settings.question }}</div>{% endif %}</td>
         <td>{{ target_scopes.get(settings.get('scope', 'company'), 'Whole company') }}{% if settings.get('scope_keys') %}<div class="small text-muted">{{ settings.scope_keys | join(', ') | truncate(60) }}</div>{% endif %}{% for level in settings.get('aggregation_levels', ['customers'] if settings.get('segmentation_model') else []) %}<div class="small text-muted">+ {{ aggregation_levels[level] }} &rarr; total</div>{% endfor %}</td>
@@ -58,8 +58,8 @@
         <td class="text-end">{{ '{:.1f}%'.format(summary.winner.block_wape) if summary.winner.block_wape is not none else '—' }}</td>
         {% set skill = summary.winner.skill %}<td class="text-end {% if skill %}{{ 'text-success' if skill > 0 else 'text-danger' }}{% endif %}">{{ '{:+.1f}%'.format(skill) if skill is not none and summary.winner.model != 'seasonal_naive' else 'benchmark' if summary.winner.model == 'seasonal_naive' else '—' }}</td>
         {% else %}<td colspan="4" class="text-muted">No comparable scores</td>{% endif %}
-        <td>{% if item.result.decision %}<span class="badge {{ {'keep': 'text-bg-success', 'reject': 'text-bg-secondary', 'investigate': 'text-bg-warning'}[item.result.decision.decision] }}">{{ decisions[item.result.decision.decision] }}</span>{% else %}<span class="text-muted small">Not reviewed</span>{% endif %}</td>
-        <td>{% if can_manage and can_run and (item.result or {}).get('schema') == 'rolling-v1' %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id, run_id=item.id, copy_from=item.id) }}">Revise</a>{% endif %}</td>
+        <td>{% if display.get('decision') %}<span class="badge {{ {'keep': 'text-bg-success', 'reject': 'text-bg-secondary', 'investigate': 'text-bg-warning'}[display.decision.decision] }}">{{ decisions[display.decision.decision] }}</span>{% else %}<span class="text-muted small">Not reviewed</span>{% endif %}</td>
+        <td>{% if can_manage and can_run and item.kind == 'tuning' %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id, run_id=item.id, copy_from=item.id) }}">Revise</a>{% endif %}</td>
       </tr>{% endfor %}</tbody>
     </table></div>
   </div></details>
@@ -68,7 +68,7 @@
     <input type="hidden" name="extract_id" value="{{ extract.id }}">
     <div><label class="form-label small" for="run_id">Saved tuning run</label>
       <select class="form-select form-select-sm" id="run_id" name="run_id">
-        {% for item in runs %}<option value="{{ item.id }}"{% if item.id == run.id %} selected{% endif %}>Run {{ item.id }}{% if (item.result or {}).get('settings', {}).get('name') %} · {{ item.result.settings.name }}{% endif %} — {{ item.requested_at.strftime('%d/%m/%Y %H:%M:%S') }} UTC — {{ item.status }}</option>{% endfor %}
+        {% for item in runs %}<option value="{{ item.id }}"{% if item.id == run.id %} selected{% endif %}>Run {{ item.id }}{% if (item.display_summary or {}).get('settings', {}).get('name') %} · {{ item.display_summary.settings.name }}{% endif %} — {{ item.requested_at.strftime('%d/%m/%Y %H:%M:%S') }} UTC — {{ item.status }}</option>{% endfor %}
       </select>
     </div>
     <button class="btn btn-sm btn-outline-primary" type="submit">Open</button>

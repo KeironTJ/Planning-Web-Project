@@ -80,6 +80,11 @@ def start_experiment(
     run = ForecastExperiment(
         extract_id=extract.id, extract_hash=extract.content_hash, requested_by_id=user_id,
         requested_at=now, status="queued", active_key="active",
+        kind=kind,
+        display_summary=(
+            {"settings": rolling_settings or {}, "decision": None, "decision_history": [], "scorecard": None}
+            if kind == "tuning" else None
+        ),
         result={
             "kind": "tuning",
             "shutdown_periods": [[start.isoformat(), end.isoformat()] for start, end in shutdown_periods],
@@ -198,6 +203,12 @@ def record_decision(run: ForecastExperiment, values, user) -> None:
     }
     # Reassign the JSON so the change is persisted; earlier decisions are kept as history.
     run.result = {**result, "decision": entry, "decision_history": [*result.get("decision_history", []), entry]}
+    display_summary = run.display_summary or _display_summary(run.result)
+    run.display_summary = {
+        **display_summary,
+        "decision": entry,
+        "decision_history": run.result["decision_history"],
+    }
     db.session.add(AuditLog(
         user_id=getattr(user, "id", None), action="forecast_experiment_decision",
         resource="forecast_experiment", details=json.dumps({"experiment_id": run.id, "decision": decision}),
@@ -251,6 +262,40 @@ def summarise_run(result: dict | None) -> dict | None:
     return {"methods": methods, "baseline_wape": baseline_wape, "best": best,
             "display_methods": display_methods, "winner": winner, "previous_wape": previous_wape,
             "baseline_reviews": review_scores.get(("seasonal_naive", "Baseline"), {})}
+
+
+def _display_summary(result: dict | None) -> dict:
+    """Keep the tuning log's display data separate from large prediction payloads."""
+    result = result or {}
+    return {
+        "settings": result.get("settings") or {},
+        "decision": result.get("decision"),
+        "decision_history": result.get("decision_history") or [],
+        "scorecard": summarise_run(result),
+    }
+
+
+def backfill_display_summaries(*, dry_run: bool = False) -> int:
+    """Cache completed experiment summaries that predate the summary column."""
+    ids = ForecastExperiment.query.filter_by(status="completed").filter(
+        ForecastExperiment.display_summary.is_(None),
+    ).order_by(ForecastExperiment.id).with_entities(ForecastExperiment.id).all()
+    if dry_run:
+        return len(ids)
+    updated = 0
+    for (run_id,) in ids:
+        run = db.session.get(ForecastExperiment, run_id)
+        if run is None or run.display_summary is not None:
+            continue
+        result = run.result or {}
+        kind = result.get("kind")
+        if kind not in ("comparison", "tuning"):
+            kind = "tuning" if result.get("schema") == "rolling-v1" else "comparison"
+        run.kind = kind
+        run.display_summary = _display_summary(result)
+        db.session.commit()
+        updated += 1
+    return updated
 
 
 def _add_scorecard(result: dict, methods: list[dict], baseline_wape: float | None) -> None:
@@ -455,7 +500,8 @@ def _execute_experiment(app, run_id: int) -> None:
                 update(ForecastExperiment)
                 .where(ForecastExperiment.id == run_id, ForecastExperiment.status == "running")
                 .values(status="completed", active_key=None, finished_at=datetime.now(timezone.utc),
-                        result=result)
+                        kind=result.get("kind", kind), result=result,
+                        display_summary=_display_summary(result) if kind == "tuning" else None)
             )
             db.session.commit()
         except Exception as exc:
