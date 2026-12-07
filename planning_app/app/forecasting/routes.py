@@ -401,6 +401,7 @@ _EXPERIMENT_MODELS = {
     "arima": "ARIMA",
     "gradient_boosting": "Gradient boosting",
 }
+SAVED_PREDICTIONS_PER_PAGE = 100
 
 
 def _experiment_models(run):
@@ -630,6 +631,25 @@ def _tuning_page(form_values=None, extract_id=None):
     run = next((item for item in runs if item.id == run_id), None) if run_id else (runs[0] if runs else None)
     if run_id and run is None:
         abort(404)
+    prediction_page = request.args.get("prediction_page", type=int)
+    if "prediction_page" in request.args:
+        if prediction_page is None or prediction_page < 1:
+            abort(400, description="Choose a valid saved-prediction page.")
+    else:
+        prediction_page = 1
+    prediction_rows = []
+    prediction_count = 0
+    prediction_pages = 1
+    if run and run.status == "completed" and (run.result or {}).get("schema") == "rolling-v1":
+        saved_predictions = run.result.get("predictions", [])
+        prediction_count = len(saved_predictions)
+        prediction_pages = max(
+            1, (prediction_count + SAVED_PREDICTIONS_PER_PAGE - 1) // SAVED_PREDICTIONS_PER_PAGE,
+        )
+        if prediction_page > prediction_pages:
+            abort(404)
+        start = (prediction_page - 1) * SAVED_PREDICTIONS_PER_PAGE
+        prediction_rows = saved_predictions[start:start + SAVED_PREDICTIONS_PER_PAGE]
     captured = extract.captured_at.date() if extract else date.today()
     last_monday = captured - timedelta(days=captured.weekday())
     defaults = {
@@ -701,6 +721,10 @@ def _tuning_page(form_values=None, extract_id=None):
         summaries=summaries, decisions=DECISIONS,
         diagnostics=diagnose_run(run.result) if run and run.status == "completed" else None,
         paired_intervals=paired_intervals,
+        prediction_rows=prediction_rows,
+        prediction_count=prediction_count,
+        prediction_page=prediction_page,
+        prediction_pages=prediction_pages,
         derived_methods=DERIVED_METHODS,
         models=_EXPERIMENT_MODELS | MODEL_NAMES | DERIVED_METHODS | {
             "customer_sum": "Customer-level total", "customer_group_sum": "Customer-group total",

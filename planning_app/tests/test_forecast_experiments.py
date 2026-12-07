@@ -494,6 +494,10 @@ def test_rolling_form_preflights_before_queueing_and_saves_exact_settings(
                  b"Is there pattern left in the errors?", b"Total vs same weeks last year"):
         assert text in html.data
     content = html.get_data(as_text=True)
+    prediction_table = re.search(
+        r'<table[^>]*id="saved-origin-target-predictions".*?</table>', content, re.DOTALL,
+    ).group(0)
+    assert prediction_table.count("<tr>") == 101
     chart_data = json.loads(re.search(
         r'<script type="application/json" id="rolling-chart-data">(.*?)</script>', content,
         re.DOTALL,
@@ -506,6 +510,23 @@ def test_rolling_form_preflights_before_queueing_and_saves_exact_settings(
     assert chart_data["horizon"] == 4
     assert chart_data["names"]["seasonal_naive"] == "Same financial week last year"
     assert "forecast_rolling_charts.js" in content
+    prediction_count = len(run.result["predictions"])
+    assert prediction_count > 100
+    page_two = client.get(
+        f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}&prediction_page=2",
+    )
+    assert page_two.status_code == 200 and b"Page 2 of" in page_two.data
+    page_two_content = page_two.get_data(as_text=True)
+    page_two_table = re.search(
+        r'<table[^>]*id="saved-origin-target-predictions".*?</table>', page_two_content, re.DOTALL,
+    ).group(0)
+    assert page_two_table.count("<tr>") == min(100, prediction_count - 100) + 1
+    assert client.get(
+        f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}&prediction_page=0",
+    ).status_code == 400
+    assert client.get(
+        f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}&prediction_page=999",
+    ).status_code == 404
     client.get("/auth/logout")
     login(client, viewer_user.email, "Viewer!Pass1234")
     assert client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}").status_code == 200

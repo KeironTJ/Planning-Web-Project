@@ -206,10 +206,17 @@
     {% if growth and growth.forecast_vs_last_year %}<tfoot><tr><th colspan="{{ 3 if result.forecasts[0].last_year is defined else 2 }}">Total vs same weeks last year ({{ growth.comparable_weeks }} weeks)</th>{% for model in result.forecasts[0].predictions %}{% set change = growth.forecast_vs_last_year.get(model) %}<td class="text-end fw-semibold">{{ '{:+.1f}%'.format(change) if change is not none else '—' }}</td>{% endfor %}</tr></tfoot>{% endif %}
   </table></div>
   {% if growth and growth.planned_percent is not none and growth.forecast_vs_last_year %}<p class="small">Compare each method's implied growth with the plan of {{ '{:+.1f}%'.format(growth.planned_percent) }}. A method well below plan suggests the plan needs extra orders beyond the current trend; one well above suggests the plan may be cautious for these weeks. Short-horizon weeks are only part of the year.</p>{% endif %}
-  <details><summary>Saved origin-target predictions</summary>
-    <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Method</th><th>Variant</th><th>Origin</th><th>Target</th><th>Lead</th><th>Actual GBP</th><th>Prediction GBP</th></tr></thead><tbody>
-      {% for row in result.predictions %}<tr><td>{{ names[row.model] }}</td><td>{{ row.variant }}</td><td>{{ row.origin | uk_date }}</td><td>{{ row.target | uk_date }}</td><td>{{ row.lead }}</td><td>{{ '{:,.2f}'.format(row.actual | float) }}</td><td>{{ '{:,.2f}'.format(row.prediction | float) }}</td></tr>{% endfor %}
+  <details{% if prediction_page > 1 %} open{% endif %}><summary>Saved origin-target predictions ({{ prediction_count }} pairs &middot; page {{ prediction_page }} of {{ prediction_pages }})</summary>
+    <div class="table-responsive"><table class="table table-sm" id="saved-origin-target-predictions"><thead><tr><th>Method</th><th>Variant</th><th>Origin</th><th>Target</th><th>Lead</th><th>Actual GBP</th><th>Prediction GBP</th></tr></thead><tbody>
+      {% for row in prediction_rows %}<tr><td>{{ names[row.model] }}</td><td>{{ row.variant }}</td><td>{{ row.origin | uk_date }}</td><td>{{ row.target | uk_date }}</td><td>{{ row.lead }}</td><td>{{ '{:,.2f}'.format(row.actual | float) }}</td><td>{{ '{:,.2f}'.format(row.prediction | float) }}</td></tr>{% endfor %}
     </tbody></table></div>
+    {% if prediction_pages > 1 %}
+    <nav class="d-flex justify-content-between align-items-center mt-2" aria-label="Saved prediction pages">
+      {% if prediction_page > 1 %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id, run_id=run.id, prediction_page=prediction_page - 1) }}">Previous</a>{% else %}<span></span>{% endif %}
+      <span class="small text-muted">Page {{ prediction_page }} of {{ prediction_pages }}</span>
+      {% if prediction_page < prediction_pages %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id, run_id=run.id, prediction_page=prediction_page + 1) }}">Next</a>{% else %}<span></span>{% endif %}
+    </nav>
+    {% endif %}
   </details>
 </div></section>
 <section class="card mb-3" aria-labelledby="decision-title"><div class="card-body">
