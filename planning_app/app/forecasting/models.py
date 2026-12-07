@@ -325,3 +325,26 @@ class ForecastExperiment(db.Model):
     active_key = db.Column(db.String(20), unique=True)
     error = db.Column(db.Text)
     result = db.Column(db.JSON)
+
+
+class ForecastIssuedPrediction(db.Model):
+    """Append-only record of a forecast value issued for a future whole week."""
+
+    __tablename__ = "forecast_issued_predictions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    extract_id = db.Column(
+        db.Integer, db.ForeignKey("forecast_data_extracts.id", ondelete="RESTRICT"),
+        nullable=False, index=True,
+    )
+    extract_hash = db.Column(db.String(64), nullable=False)
+    experiment_id = db.Column(
+        db.Integer, db.ForeignKey("forecast_experiments.id", ondelete="RESTRICT"),
+    )
+    method = db.Column(db.String(120), nullable=False)
+    target_week_start = db.Column(db.Date, nullable=False)
+    forecast_gbp = db.Column(db.Numeric(14, 2), nullable=False)
+    issued_at = db.Column(
+        db.DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc),
+    )
+    issued_by_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="SET NULL"))

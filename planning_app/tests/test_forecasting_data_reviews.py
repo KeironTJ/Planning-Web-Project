@@ -2799,8 +2799,8 @@ def test_ai_tools_workflow_header_tracks_stage_and_preserves_extract(
         (saved + "/time-patterns", "Explore intake", True),
         (saved + "/features", "Explore intake", True),
         (f"/ai-tools/workflow/experiments?extract_id={extract.id}", "Compare models", True),
-        ("/ai-tools/workflow/forecasts", None, False),
-        ("/ai-tools/workflow/monitoring", None, False),
+        (f"/ai-tools/forecasts/issued?extract_id={extract.id}", None, True),
+        (f"/ai-tools/forecasts/monitoring?actual_extract_id={extract.id}", None, True),
     ):
         response = client.get(path)
         assert response.status_code == 200
@@ -2815,6 +2815,8 @@ def test_ai_tools_workflow_header_tracks_stage_and_preserves_extract(
         assert 'aria-current="step"' not in html
         mobile_menu = html.split('aria-label="AI Tools navigation">', 1)[1].split("</nav>", 1)[0]
         assert "Prepare data" in mobile_menu and "Compare models" in mobile_menu
+        assert "Forecasts" in mobile_menu
+        assert "Monitoring" in mobile_menu
         if has_context:
             assert 'aria-label="Selected data"' in html
             assert f"<strong>{extract.reference}</strong>" in html
@@ -2837,6 +2839,9 @@ def test_overview_recommends_evidence_follow_up_and_keeps_selected_extract(
     assert f'href="{PAGE}/extracts/{extract.id}?scope=unreviewed#saved-records"' in html
     assert f"<strong>{newer.reference}</strong>" not in html
 
+    assert client.get(
+        f"/ai-tools/workflow/forecasts?extract_id={extract.id}",
+    ).status_code == 302
     save_data_decision(
         record.id, "source_correction", "Correct at source.", planner_user.id,
         capture_identity=extract.capture_identity,

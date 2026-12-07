@@ -1,0 +1,75 @@
+{% extends "forecasting/_base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block tool_page_header %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom pt-2 pb-2 mb-3">
+  <h1 class="h3 mb-0">Forecast monitoring</h1>
+  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.issued_forecasts', extract_id=extract.id if extract else none) }}">Issued forecast log</a>
+</div>
+{% endblock %}
+{% block content %}
+<div class="container-fluid pb-4">
+  <div class="alert alert-warning">
+    Scores use the latest prospective entry for each method and target week. Actuals come only from the selected saved extract; incomplete, missing and quality-flagged weeks are not scored or treated as zero.
+  </div>
+  {% if extracts %}
+  <form method="get" class="d-flex flex-wrap align-items-end gap-2 mb-3">
+    <div>
+      <label class="form-label small" for="actual_extract_id">Actuals extract</label>
+      <select class="form-select form-select-sm" id="actual_extract_id" name="actual_extract_id">
+        {% for item in extracts %}
+        <option value="{{ item.id }}"{% if extract and item.id == extract.id %} selected{% endif %}>{{ item.reference }} · {{ item.captured_at | utcfmt('uk-datetime') }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button class="btn btn-sm btn-outline-primary" type="submit">Compare</button>
+  </form>
+  {% endif %}
+  {% if not extract %}
+  <p>No saved extract is available to use as actuals.</p>
+  {% else %}
+  <p class="small text-muted">Actuals extract: <strong>{{ extract.reference }}</strong>, captured {{ extract.captured_at | utcfmt('uk-datetime') }}. SHA-256: <code class="text-break">{{ extract.content_hash }}</code>{% if extract.derived_from_id %}<br>This is an adjusted extract; its retrospective changes may affect actual values.{% endif %}</p>
+  {% if not monitoring.fields_available %}
+  <div class="alert alert-danger">This extract does not contain the required weekly GBP fields. No forecasts can be scored against it.</div>
+  {% endif %}
+  {% if monitoring.summaries %}
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">Results by candidate method</h2>
+    <p class="small text-muted">MAE is average absolute GBP error. WAPE is total absolute error divided by total absolute actuals. Positive bias means overforecast. Only eligible matched weeks contribute.</p>
+    <div class="table-responsive"><table class="table table-sm table-striped align-middle">
+      <thead><tr><th>Method</th><th class="text-end">Scored weeks</th><th class="text-end">Pending</th><th class="text-end">Excluded</th><th class="text-end">MAE GBP</th><th class="text-end">WAPE</th><th class="text-end">Bias GBP</th></tr></thead>
+      <tbody>{% for summary in monitoring.summaries %}
+      <tr>
+        <th>{{ summary.method }}</th>
+        <td class="text-end">{{ summary.scored }}</td>
+        <td class="text-end">{{ summary.pending }}</td>
+        <td class="text-end">{{ summary.excluded }}</td>
+        <td class="text-end">{{ '{:,.2f}'.format(summary.mae) if summary.mae is not none else '—' }}</td>
+        <td class="text-end">{{ '{:.2f}%'.format(summary.wape) if summary.wape is not none else '—' }}</td>
+        <td class="text-end">{{ '{:+,.2f}'.format(summary.bias) if summary.bias is not none else '—' }}</td>
+      </tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </div></section>
+  {% endif %}
+  <section class="card"><div class="card-body">
+    <h2 class="h5">Latest issued forecast per method and target</h2>
+    <p class="small text-muted">Earlier re-issues remain in the issued forecast log. Monitoring scores only the latest entry for each method/week; no model is automatically selected or promoted.</p>
+    <div class="table-responsive"><table class="table table-sm table-striped align-middle">
+      <thead><tr><th>Target week</th><th>Method</th><th>Issued UTC</th><th class="text-end">Forecast GBP</th><th class="text-end">Actual GBP</th><th class="text-end">Error GBP</th><th>Status</th><th>Source</th></tr></thead>
+      <tbody>{% for entry in monitoring.entries %}
+      <tr>
+        <th>{{ entry.target_week_start | uk_date }}</th>
+        <td>{{ entry.method }}</td>
+        <td>{{ entry.issued_at | utcfmt('uk-datetime') }}</td>
+        <td class="text-end">{{ '{:,.2f}'.format(entry.forecast_gbp) }}</td>
+        <td class="text-end">{{ '{:,.2f}'.format(entry.actual_gbp) if entry.actual_gbp is not none else '—' }}</td>
+        <td class="text-end">{{ '{:+,.2f}'.format(entry.error_gbp) if entry.error_gbp is not none else '—' }}</td>
+        <td>{{ entry.status }}</td>
+        <td><span>Extract {{ entry.source_extract_id }}</span>{% if entry.experiment_id %}<div class="small text-muted">Run {{ entry.experiment_id }}</div>{% endif %}<code class="small text-break">{{ entry.extract_hash }}</code></td>
+      </tr>
+      {% else %}<tr><td colspan="8">No issued forecasts have been recorded.</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </div></section>
+  {% endif %}
+</div>
+{% endblock %}

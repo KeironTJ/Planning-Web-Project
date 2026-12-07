@@ -3,7 +3,8 @@ from datetime import date, timedelta
 import pytest
 
 from app.forecasting.evaluation_diagnostics import (
-    block_metrics, error_patterns, future_ranges, has_bank_holiday, prior_ranges, range_coverage,
+    block_metrics, error_patterns, future_ranges, has_bank_holiday, paired_block_wape_interval,
+    prior_ranges, range_coverage,
 )
 
 
@@ -55,6 +56,40 @@ def test_error_patterns_flag_carried_over_errors_but_not_alternating_noise():
     alternating = error_patterns(rows_for([10, -10] * 12))
     assert alternating["carry_over"]["r"] == pytest.approx(-1)
     assert alternating["months"][0]["month"] == "Jan" and alternating["months"][0]["pairs"] == 5
+
+
+def test_paired_block_wape_interval_uses_shared_pairs_and_is_deterministic():
+    candidate = rows_for([10.0 + index % 3 for index in range(24)])
+    baseline = rows_for([20.0] * 24)
+    for row in candidate:
+        row["model"] = "candidate"
+    for row in baseline:
+        row.update(model="seasonal_naive", variant="Baseline")
+    predictions = candidate + baseline
+
+    interval = paired_block_wape_interval(predictions, "candidate", "Tuned")
+    repeated = paired_block_wape_interval(predictions, "candidate", "Tuned")
+
+    assert interval == repeated
+    assert interval["pairs"] == 24 and interval["target_weeks"] == 24
+    assert interval["difference"] == pytest.approx(-9.0)
+    assert interval["ci_low"] <= interval["difference"] <= interval["ci_high"]
+    assert interval["resamples"] == 2000
+
+
+def test_paired_block_wape_interval_excludes_unmatched_and_short_series():
+    candidate = rows_for([10.0] * 16)
+    baseline = rows_for([20.0] * 15)
+    baseline[0]["actual"] = "101"
+    for row in candidate:
+        row["model"] = "candidate"
+    for row in baseline:
+        row.update(model="seasonal_naive", variant="Baseline")
+
+    interval = paired_block_wape_interval(candidate + baseline, "candidate", "Tuned")
+
+    assert interval["pairs"] == 14 and interval["target_weeks"] == 14
+    assert interval["ci_low"] is None and interval["resamples"] == 0
 
 
 def test_bank_holiday_weeks_are_compared_with_ordinary_weeks():

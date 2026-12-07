@@ -1,0 +1,77 @@
+{% extends "forecasting/_base.html" %}
+{% block title %}{{ title }}{% endblock %}
+{% block tool_page_header %}
+<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom pt-2 pb-2 mb-3">
+  <h1 class="h3 mb-0">Issued forecast log</h1>
+  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id if extract else none) }}">Back to model comparison</a>
+</div>
+{% endblock %}
+{% block content %}
+<div class="container-fluid pb-4">
+  <div class="alert alert-warning">
+    This is a manual, timestamped issue register. It does not generate forecasts or change planning. Record candidate values before their target week starts; monitoring against actuals is not yet available.
+  </div>
+  {% if extracts %}
+  <form method="get" class="d-flex flex-wrap align-items-end gap-2 mb-3">
+    <div>
+      <label class="form-label small" for="extract_id">Source extract</label>
+      <select class="form-select form-select-sm" id="extract_id" name="extract_id">
+        {% for item in extracts %}
+        <option value="{{ item.id }}"{% if extract and item.id == extract.id %} selected{% endif %}>{{ item.reference }} · {{ item.captured_at | utcfmt('uk-datetime') }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <button class="btn btn-sm btn-outline-primary" type="submit">Open</button>
+  </form>
+  {% endif %}
+  {% if not extract %}
+  <p>No saved extract is available. Save data before recording forecast provenance.</p>
+  {% else %}
+  {% if can_manage %}
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">Record a forecast</h2>
+    <p class="small text-muted">Each entry is retained as entered. A correction or later re-issue creates another timestamped record; it does not overwrite the earlier value.</p>
+    <form method="post" action="{{ url_for('forecasting.issued_forecast_add', extract_id=extract.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">
+      <div class="row g-2">
+        <div class="col-md-4">
+          <label class="form-label" for="method">Candidate method</label>
+          <input class="form-control" id="method" name="method" maxlength="120" required placeholder="e.g. Combined candidate">
+        </div>
+        <div class="col-md-3">
+          <label class="form-label" for="target_week_start">Target week starts (Monday)</label>
+          <input class="form-control" type="date" id="target_week_start" name="target_week_start" required>
+        </div>
+        <div class="col-md-3">
+          <label class="form-label" for="forecast_gbp">Forecast weekly net GBP</label>
+          <input class="form-control" type="number" id="forecast_gbp" name="forecast_gbp" maxlength="20" step="0.01" required>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label" for="experiment_id">Rolling run ID (optional)</label>
+          <input class="form-control" type="number" id="experiment_id" name="experiment_id" min="1" step="1">
+        </div>
+      </div>
+      <button class="btn btn-primary btn-sm mt-3" type="submit">Record forecast</button>
+    </form>
+  </div></section>
+  {% endif %}
+  <section class="card"><div class="card-body">
+    <h2 class="h5">Recorded forecasts for {{ extract.reference }}</h2>
+    <div class="table-responsive"><table class="table table-sm table-striped align-middle">
+      <thead><tr><th>Target week</th><th>Candidate method</th><th class="text-end">Forecast GBP</th><th>Issued UTC</th><th>Run</th><th>Source extract SHA-256</th></tr></thead>
+      <tbody>{% for entry in entries %}
+      <tr>
+        <th>{{ entry.target_week_start | uk_date }}</th>
+        <td>{{ entry.method }}</td>
+        <td class="text-end">{{ '{:,.2f}'.format(entry.forecast_gbp) }}</td>
+        <td>{{ entry.issued_at | utcfmt('uk-datetime') }}</td>
+        <td>{{ entry.experiment_id if entry.experiment_id else 'Not linked' }}</td>
+        <td><code class="small text-break">{{ entry.extract_hash }}</code></td>
+      </tr>
+      {% else %}<tr><td colspan="6">No forecast entries have been recorded for this extract.</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </div></section>
+  {% endif %}
+</div>
+{% endblock %}

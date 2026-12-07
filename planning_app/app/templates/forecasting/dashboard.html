@@ -44,9 +44,11 @@
     {% set stages = [
       ('Prepare data', 'Save data, check coverage and review findings.', url_for('forecasting.data_extract', extract_id=extract.id) if extract else url_for('forecasting.data_readiness'), 'Review data' if extract else 'Get started'),
       ('Explore intake', 'Understand weekly value, customer mix and unusual weeks.', url_for('forecasting.eda', extract_id=extract.id if extract else none), 'Explore intake'),
-      ('Compare models', 'Compare accuracy and inspect forecast errors. Development only.', url_for('forecasting.workflow_todo', stage='experiments', extract_id=extract.id if extract else none), 'Compare models')
+      ('Compare models', 'Compare accuracy and inspect forecast errors. Development only.', url_for('forecasting.workflow_todo', stage='experiments', extract_id=extract.id if extract else none), 'Compare models'),
+      ('Issued forecasts', 'Timestamp candidate forecasts before target weeks occur.', url_for('forecasting.issued_forecasts', extract_id=extract.id if extract else none), 'Record forecasts'),
+      ('Monitor forecasts', 'Compare issued values with later usable actuals.', url_for('forecasting.forecast_monitoring', actual_extract_id=extract.id if extract else none), 'Review outcomes')
     ] %}
-    <ol class="row row-cols-1 row-cols-lg-3 g-3 list-unstyled">
+    <ol class="row row-cols-1 row-cols-md-2 row-cols-xl-5 g-3 list-unstyled">
       {% for name, description, href, action in stages %}
       <li class="col"><a href="{{ href }}" class="card ai-nav-card h-100 text-decoration-none"><div class="card-body d-flex flex-column">
         <span class="text-muted small mb-2">Step {{ loop.index }}</span>
@@ -60,13 +62,9 @@
 
   <a class="d-inline-block mb-4" href="{{ url_for('forecasting.model_classifications') }}">Manage product categories <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
   <details class="card">
-    <summary class="card-header">Coming later</summary>
+    <summary class="card-header">Further planned work</summary>
     <div class="card-body">
-      <ul class="mb-3">
-        <li><a href="{{ url_for('forecasting.workflow_todo', stage='forecasts', extract_id=extract.id if extract else none) }}">Issued forecasts</a></li>
-        <li><a href="{{ url_for('forecasting.workflow_todo', stage='monitoring', extract_id=extract.id if extract else none) }}">Performance monitoring</a></li>
-      </ul>
-      <p class="small text-muted mb-0">Shipped-output forecasting is also planned. No issued forecasts are available here yet.</p>
+      <p class="small text-muted mb-0">Forecast generation remains manual; automated forecasting, prediction intervals, exports and shipped-output forecasting are still planned.</p>
     </div>
   </details>
 </div>

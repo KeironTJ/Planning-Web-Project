@@ -733,16 +733,19 @@ def test_ai_workflow_distinguishes_available_tools_from_planned_stages(
         "Explore intake",
         "Compare models",
         "Manage product categories",
-        "Coming later",
+        "Monitor forecasts",
+        "Further planned work",
     ):
         assert text in html
     assert 'href="' + PAGE + '"' in html
-    for stage in ("forecasts", "monitoring"):
-        path = f"/ai-tools/workflow/{stage}"
-        assert f'href="{path}"' in html
-        planned = client.get(path)
-        assert planned.status_code == 200
-        assert "This browser step is not available yet" in planned.get_data(as_text=True)
+    assert 'href="/ai-tools/forecasts/issued"' in html
+    forecast_log = client.get("/ai-tools/workflow/forecasts")
+    assert forecast_log.status_code == 302
+    assert forecast_log.headers["Location"].endswith("/ai-tools/forecasts/issued")
+    monitoring = client.get("/ai-tools/forecasts/monitoring")
+    assert monitoring.status_code == 200
+    assert "No saved extract is available to use as actuals" in monitoring.get_data(as_text=True)
+    assert client.get("/ai-tools/workflow/monitoring").status_code == 302
     experiment = client.get("/ai-tools/workflow/experiments")
     assert experiment.status_code == 200
     assert "Development evidence only" in experiment.get_data(as_text=True)

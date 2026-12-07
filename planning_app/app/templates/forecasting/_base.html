@@ -18,6 +18,10 @@
   {% set active_stage = 'eda' %}
 {% elif endpoint in ('forecasting.experiment_history', 'forecasting.experiment_tuning', 'forecasting.business_events') %}
   {% set active_stage = 'experiments' %}
+{% elif endpoint == 'forecasting.issued_forecasts' %}
+  {% set active_stage = 'forecasts' %}
+{% elif endpoint == 'forecasting.forecast_monitoring' %}
+  {% set active_stage = 'monitoring' %}
 {% elif endpoint == 'forecasting.workflow_todo' %}
   {% set active_stage = 'eda' if eda_stage else request.view_args.stage %}
 {% endif %}
@@ -32,6 +36,8 @@
       ('readiness', 'Prepare data', url_for('forecasting.data_extract', extract_id=selected_id) if selected_id is not none else url_for('forecasting.data_readiness')),
       ('eda', 'Explore intake', url_for('forecasting.eda', extract_id=selected_id)),
       ('experiments', 'Compare models', url_for('forecasting.workflow_todo', stage='experiments', extract_id=selected_id)),
+      ('forecasts', 'Forecasts', url_for('forecasting.issued_forecasts', extract_id=selected_id)),
+      ('monitoring', 'Monitoring', url_for('forecasting.forecast_monitoring', actual_extract_id=selected_id)),
       ('categories', 'Product categories', url_for('forecasting.model_classifications'))
     ] %}
     <a class="btn btn-sm {{ 'btn-primary' if active_stage == key else 'btn-outline-secondary' }}"

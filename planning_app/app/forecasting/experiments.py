@@ -486,7 +486,7 @@ def _rolling_result_for_extract(
     extract: ForecastDataExtract, settings: dict, events: tuple[dict, ...], event_types: frozenset[str],
 ) -> dict:
     from scripts import rolling_model_tuning, weekly_model_comparison, weekly_model_tuning
-    from . import customer_forecasting, tuning_config, weekly_intake
+    from . import customer_forecasting, evaluation_diagnostics, tuning_config, weekly_intake
 
     sources = {
         "rolling_model_tuning.py": rolling_model_tuning.__file__,
@@ -496,6 +496,7 @@ def _rolling_result_for_extract(
         "weekly_intake.py": weekly_intake.__file__,
         "experiments.py": __file__,
         "customer_forecasting.py": customer_forecasting.__file__,
+        "evaluation_diagnostics.py": evaluation_diagnostics.__file__,
     }
 
     def hashes():

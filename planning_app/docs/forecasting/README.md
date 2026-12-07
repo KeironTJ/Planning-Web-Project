@@ -33,7 +33,7 @@ scatters, and other work can place different demands on production.
 ## Planned workflow
 
 AI Tools uses one sidebar workflow: **Overview > Prepare data > Explore
-intake > Compare models**. Product categories are a separate supporting tool.
+intake > Compare models > Forecasts > Monitoring**. Product categories are a separate supporting tool.
 Breadcrumbs show the current page; the saved-data bar shows the selected
 extract and order-date period. Workflow links keep that extract in context.
 These indicators show location, not sign-off or forecasting readiness.
@@ -43,9 +43,13 @@ The overview opens the latest saved extract by default, which may be an
 adjusted extract, and recommends reviewing
 unreviewed findings, following up investigation/correction outcomes, or
 checking coverage. Completed reviews are not a data approval. Change extract
-opens the saved-extract library. Live import diagnostics, calculation rules,
-provenance and future capabilities are secondary, expandable sections.
-Issued forecasts and monitoring are under **Coming later**, not active steps.
+opens the saved-extract library. The Forecasts stage currently provides a
+manual, append-only register for candidate weekly GBP values. It stores the
+issue timestamp, source-extract hash and optional rolling-run reference; it
+does not generate forecasts or approve a candidate. Monitoring matches those
+entries to completed, usable weeks in a selected saved extract; incomplete,
+missing and quality-flagged weeks are not scored. Automated forecasts and
+uncertainty intervals remain future work.
 
 The browser will support:
 
@@ -53,8 +57,9 @@ The browser will support:
 2. Exploring data quality, trends, seasonality, and product mix.
 3. Configuring features, models, evaluation periods, and tuning budgets.
 4. Comparing models against simple forecasting benchmarks.
-5. Generating forecasts, uncertainty intervals, and exports.
-6. Tracking issued forecasts against actual results.
+5. Recording prospectively issued forecasts.
+6. Comparing issued values with later actuals and monitoring error.
+7. Generating forecasts, uncertainty intervals, and exports.
 
 Develop and evaluate Project 1 first, then use its forecasts in Project 2.
 Compare conversion models with a simple conversion baseline and a direct output
@@ -72,7 +77,10 @@ Forecasts will not automatically change live planning.
 **Available:** AI Tools overview, Prepare data with saved VA05 observations
 and record-level quality review, Product categories, weekly-intake review,
 unusual-week analysis, multi-year time patterns and lags, feature decisions,
-and development model comparisons.
+development model comparisons, a manual issued-forecast log, and an
+actual-versus-issued monitoring view. Forecast entries are immutable and can
+be linked to a completed rolling experiment. Forecast generation is not yet
+automated.
 
 **Investigated:** existing importers, a local sales-order extract, and a bounded
 live `bskyVA05v1` response on 12 November 2026. The checks found repeated release
@@ -170,6 +178,10 @@ Each rolling run on **Modelling experiments** is a recorded experiment:
    (complete lead blocks 1–4, 5–8, 9–12 from each origin), skill versus
    same-week-last-year, bias as a percentage of typical weekly intake and the
    hit rate of 80% ranges built only from errors known before each forecast.
+   Paired WAPE differences versus the seasonal baseline also show 95%
+   block-bootstrap intervals when at least 16 shared target weeks exist.
+   These intervals describe historical week-to-week uncertainty; they do not
+   correct for the number of methods tried or replace a future holdout.
    "Is there pattern left in the errors?" screens for carried-over errors,
    errors linked within a forecast or to the same week last year, monthly bias
    and England and Wales bank-holiday weeks. The period-by-method matrix and period/lead chart controls expose

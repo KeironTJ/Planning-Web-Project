@@ -24,6 +24,7 @@ from .models import (
     ForecastDataNote,
     ForecastDataRecord,
     ForecastFeatureDecision,
+    ForecastIssuedPrediction,
 )
 from .weekly_intake import main_release_value, release_order_date
 
@@ -496,6 +497,12 @@ def delete_unreviewed_extract(
     if has_experiments:
         db.session.rollback()
         raise ValidationError("Extracts with model experiments cannot be deleted.")
+    has_issued_forecasts = db.session.scalar(select(exists().where(
+        ForecastIssuedPrediction.extract_id == extract_id,
+    )))
+    if has_issued_forecasts:
+        db.session.rollback()
+        raise ValidationError("Extracts with issued forecast records cannot be deleted.")
     if db.session.scalar(select(exists().where(ForecastFeatureDecision.extract_id == extract_id))):
         db.session.rollback()
         raise ValidationError("Extracts with feature decisions cannot be deleted.")

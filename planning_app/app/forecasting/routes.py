@@ -53,12 +53,16 @@ from .data_quality import (
 )
 from .models import (
     ForecastDataDecision, ForecastDataExtract, ForecastDataNote, ForecastDataRecord,
-    ForecastBusinessEvent, ForecastExperiment, ForecastFeatureDecision, ForecastReleaseAdjustment, ForecastRowExclusion,
+    ForecastBusinessEvent, ForecastExperiment, ForecastFeatureDecision, ForecastIssuedPrediction,
+    ForecastReleaseAdjustment, ForecastRowExclusion,
 )
 from .experiments import (
     DECISIONS, dependencies_available, diagnose_run, launch_experiment, record_decision, start_experiment,
     summarise_run, target_options,
 )
+from .issued_forecasts import save_issued_forecast
+from .forecast_monitoring import build_forecast_monitoring
+from .evaluation_diagnostics import paired_block_wape_interval
 from .tuning_config import (
     AGGREGATION_LEVELS, DEFAULT_SEARCH, DERIVED_METHODS, MODEL_NAMES, PRIMARY_MODELS, SEGMENTATION_MODELS,
     TARGET_SCOPES,
@@ -108,18 +112,6 @@ WORKFLOW_TODO = {
         "Compare learned forecasts with simple benchmarks on the same target weeks.",
         ("Set rolling development cutoffs", "Compare previous-week, four-week-average and learned forecasts",
          "Report WAPE, GBP error and bias, then check performance prospectively"),
-    ),
-    "forecasts": (
-        "Forecasts",
-        "Let planners choose from evaluated models and see the evidence behind each choice.",
-        ("Show model and data versions", "Visualise predictions and uncertainty",
-         "Save issued forecasts for later comparison"),
-    ),
-    "monitoring": (
-        "Monitoring",
-        "Track whether issued forecasts remain useful as actuals arrive.",
-        ("Compare issued forecasts with actual intake", "Track error and bias over time",
-         "Agree when to review, retrain or replace a model"),
     ),
 }
 
@@ -252,6 +244,24 @@ def intake_history(extract_id: int):
 @permission_required("view_planning")
 def workflow_todo(stage: str):
     """Show planned work without implying the analysis or models already exist."""
+    if stage == "forecasts":
+        extract_id = request.args.get("extract_id", type=int)
+        if "extract_id" in request.args:
+            if extract_id is None or extract_id < 1:
+                abort(400, description="Choose a valid saved extract.")
+            ForecastDataExtract.query.get_or_404(extract_id)
+        return redirect(url_for(
+            "forecasting.issued_forecasts", extract_id=extract_id,
+        ))
+    if stage == "monitoring":
+        extract_id = request.args.get("extract_id", type=int)
+        if "extract_id" in request.args:
+            if extract_id is None or extract_id < 1:
+                abort(400, description="Choose a valid actuals extract.")
+            ForecastDataExtract.query.get_or_404(extract_id)
+        return redirect(url_for(
+            "forecasting.forecast_monitoring", actual_extract_id=extract_id,
+        ))
     if stage not in WORKFLOW_TODO:
         abort(404)
     if stage == "experiments":
@@ -672,6 +682,16 @@ def _tuning_page(form_values=None, extract_id=None):
         )
     options = target_options(extract)
     summaries = {item.id: summarise_run(item.result) for item in runs if item.status == "completed"}
+    paired_intervals = {}
+    if run and run.status == "completed" and (run.result or {}).get("schema") == "rolling-v1":
+        summary = summaries.get(run.id)
+        if summary:
+            for item in summary["display_methods"]:
+                if item["model"] == "seasonal_naive":
+                    continue
+                paired_intervals[f'{item["model"]}|{item["variant"]}'] = paired_block_wape_interval(
+                    run.result.get("predictions", []), item["model"], item["variant"],
+                )
     return render_template(
         "forecasting/tuning.html", title="Tune models", extract=extract, runs=runs, run=run,
         controls=defaults, configurable_models=MODEL_NAMES,
@@ -680,6 +700,7 @@ def _tuning_page(form_values=None, extract_id=None):
         target_scopes=TARGET_SCOPES, target_options=options,
         summaries=summaries, decisions=DECISIONS,
         diagnostics=diagnose_run(run.result) if run and run.status == "completed" else None,
+        paired_intervals=paired_intervals,
         derived_methods=DERIVED_METHODS,
         models=_EXPERIMENT_MODELS | MODEL_NAMES | DERIVED_METHODS | {
             "customer_sum": "Customer-level total", "customer_group_sum": "Customer-group total",
@@ -687,6 +708,76 @@ def _tuning_page(form_values=None, extract_id=None):
         can_manage=current_user.has_permission("manage_planning"),
         can_run=current_app.config.get("APP_ENVIRONMENT") != "production",
         dependencies=dependencies_available(),
+    )
+
+
+@forecasting_bp.get("/forecasts/issued")
+@login_required
+@permission_required("view_planning")
+def issued_forecasts():
+    extract_id = request.args.get("extract_id", type=int)
+    if "extract_id" in request.args and (extract_id is None or extract_id < 1):
+        abort(400, description="Choose a valid saved extract.")
+    extracts = ForecastDataExtract.query.order_by(ForecastDataExtract.id.desc()).all()
+    extract = (
+        ForecastDataExtract.query.get_or_404(extract_id)
+        if extract_id is not None
+        else (extracts[0] if extracts else None)
+    )
+    entries = (
+        ForecastIssuedPrediction.query.filter_by(extract_id=extract.id)
+        .order_by(
+            ForecastIssuedPrediction.target_week_start,
+            ForecastIssuedPrediction.issued_at,
+            ForecastIssuedPrediction.id,
+        )
+        .all()
+        if extract else []
+    )
+    return render_template(
+        "forecasting/issued_forecasts.html", title="Issued forecast log",
+        extract=extract, extracts=extracts, entries=entries,
+        can_manage=current_user.has_permission("manage_planning"),
+    )
+
+
+@forecasting_bp.post("/forecasts/issued/<int:extract_id>")
+@login_required
+@permission_required("view_planning")
+@permission_required("manage_planning")
+def issued_forecast_add(extract_id: int):
+    try:
+        save_issued_forecast(extract_id, request.form, current_user.id)
+    except (NotFoundError, ValidationError) as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+    else:
+        flash("Forecast recorded with its issue time and source provenance.", "success")
+    return redirect(url_for("forecasting.issued_forecasts", extract_id=extract_id))
+
+
+@forecasting_bp.get("/forecasts/monitoring")
+@login_required
+@permission_required("view_planning")
+def forecast_monitoring():
+    actual_extract_id = request.args.get("actual_extract_id", type=int)
+    if "actual_extract_id" in request.args and (
+        actual_extract_id is None or actual_extract_id < 1
+    ):
+        abort(400, description="Choose a valid actuals extract.")
+    extracts = ForecastDataExtract.query.order_by(ForecastDataExtract.id.desc()).all()
+    actual_extract = (
+        ForecastDataExtract.query.get_or_404(actual_extract_id)
+        if actual_extract_id is not None
+        else (extracts[0] if extracts else None)
+    )
+    monitoring = (
+        build_forecast_monitoring(actual_extract)
+        if actual_extract else {"entries": [], "summaries": [], "fields_available": False}
+    )
+    return render_template(
+        "forecasting/forecast_monitoring.html", title="Forecast monitoring",
+        extract=actual_extract, extracts=extracts, monitoring=monitoring,
     )
 
 

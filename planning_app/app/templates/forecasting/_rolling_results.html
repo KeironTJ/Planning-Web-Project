@@ -44,6 +44,22 @@
     </ul>
     Scores use identical eligible origin-target pairs. Defaults remain in Detailed scores below. Retrospective development evidence, not a final holdout.
   </details>
+  <details class="card mt-3" aria-labelledby="paired-interval-title"><summary class="p-3" id="paired-interval-title">Paired WAPE differences vs same week last year</summary><div class="card-body pt-0">
+    <p class="small text-muted">Difference is candidate WAPE minus the seasonal baseline on the same origin-target pairs; negative favours the candidate. Intervals use 2,000 deterministic resamples of overlapping 8-target-week blocks, and are shown only with at least 16 shared target weeks. They describe uncertainty across these historical weeks only and do not adjust for trying multiple methods or establish future accuracy.</p>
+    <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+      <thead><tr><th>Method</th><th class="text-end">Paired weeks</th><th class="text-end">WAPE difference</th><th class="text-end">95% block-bootstrap interval</th></tr></thead>
+      <tbody>{% for item in methods if item.model != 'seasonal_naive' %}
+        {% set interval = paired_intervals.get(item.model ~ '|' ~ item.variant) %}
+        <tr><th>{{ names.get(item.model, item.model) }} <span class="small text-muted fw-normal">{{ item.variant }}</span></th>
+          {% if interval %}
+          <td class="text-end">{{ interval.target_weeks }} weeks / {{ interval.pairs }} pairs</td>
+          <td class="text-end">{{ '{:+.1f} pp'.format(interval.difference) if interval.difference is not none else '—' }}</td>
+          <td class="text-end">{% if interval.ci_low is not none %}[{{ '{:+.1f}'.format(interval.ci_low) }}, {{ '{:+.1f}'.format(interval.ci_high) }}] pp <span class="small text-muted">({{ interval.resamples }} resamples)</span>{% else %}Not enough usable data for this interval{% endif %}</td>
+          {% else %}<td class="text-end" colspan="3">No shared observations with the seasonal baseline.</td>{% endif %}
+        </tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </div></details>
   {% endif %}
 </div></section>
 {% if summary and result.get('review_periods') %}

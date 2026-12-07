@@ -4,6 +4,7 @@
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom pt-2 pb-2 mb-3">
   <h1 class="h3 mb-0">Modelling experiments</h1>
   {% if extract %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.customer_changes', extract_id=extract.id) }}">Customer changes and coverage</a>{% endif %}
+  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.issued_forecasts', extract_id=extract.id if extract else none) }}">Issued forecast log</a>
   <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.business_events', extract_id=extract.id if extract else none) }}">Business events</a>
   <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.workflow_todo', stage='experiments', extract_id=extract.id if extract else none) }}">Back to model comparison</a>
 </div>

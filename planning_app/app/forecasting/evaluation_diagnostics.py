@@ -5,6 +5,7 @@ runs gain the same diagnostics without being rerun.
 """
 
 import math
+import random
 from bisect import bisect_left
 from datetime import date, timedelta
 
@@ -44,6 +45,91 @@ def quantile(values: list[float], q: float) -> float:
     lower = math.floor(position)
     upper = min(lower + 1, len(ordered) - 1)
     return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower)
+
+
+def paired_block_wape_interval(
+    predictions: list[dict], model: str, variant: str, *,
+    block_weeks: int = 8, resamples: int = 2000, seed: int = 42,
+) -> dict | None:
+    """Bootstrap candidate-minus-seasonal WAPE on shared origin-target pairs."""
+    if block_weeks < 1 or resamples < 1:
+        raise ValueError("Block length and resample count must be positive.")
+    candidate = {
+        (row["origin"], row["target"], row["lead"]): row
+        for row in predictions if row["model"] == model and row["variant"] == variant
+    }
+    baseline = {
+        (row["origin"], row["target"], row["lead"]): row
+        for row in predictions
+        if row["model"] == "seasonal_naive" and row["variant"] == "Baseline"
+    }
+    by_target = {}
+    pairs = 0
+    for key in sorted(candidate.keys() & baseline.keys()):
+        candidate_row, baseline_row = candidate[key], baseline[key]
+        actual = float(candidate_row["actual"])
+        if actual != float(baseline_row["actual"]):
+            continue
+        target = date.fromisoformat(candidate_row["target"])
+        totals = by_target.setdefault(target, [0.0, 0.0, 0.0])
+        totals[0] += abs(float(candidate_row["prediction"]) - actual)
+        totals[1] += abs(float(baseline_row["prediction"]) - actual)
+        totals[2] += abs(actual)
+        pairs += 1
+    if not by_target:
+        return None
+
+    targets = sorted(by_target)
+    candidate_error = sum(values[0] for values in by_target.values())
+    baseline_error = sum(values[1] for values in by_target.values())
+    actual_volume = sum(values[2] for values in by_target.values())
+    difference = (
+        100 * (candidate_error - baseline_error) / actual_volume
+        if actual_volume else None
+    )
+    result = {
+        "pairs": pairs,
+        "target_weeks": len(targets),
+        "candidate_wape": 100 * candidate_error / actual_volume if actual_volume else None,
+        "baseline_wape": 100 * baseline_error / actual_volume if actual_volume else None,
+        "difference": difference,
+        "ci_low": None,
+        "ci_high": None,
+        "resamples": 0,
+    }
+    if difference is None or len(targets) < 2 * block_weeks:
+        return result
+
+    span_weeks = (targets[-1] - targets[0]).days // 7 + 1
+    block_length = min(block_weeks, span_weeks)
+    if span_weeks < 2 * block_weeks:
+        return result
+    calendar = [targets[0] + timedelta(weeks=index) for index in range(span_weeks)]
+    prefix = [(0.0, 0.0, 0.0)]
+    for target in calendar:
+        values = by_target.get(target, (0.0, 0.0, 0.0))
+        previous = prefix[-1]
+        prefix.append(tuple(previous[index] + values[index] for index in range(3)))
+    blocks_per_sample = math.ceil(span_weeks / block_length)
+    rng = random.Random(seed)
+    differences = []
+    for _ in range(resamples):
+        candidate_total = baseline_total = denominator = 0.0
+        for _ in range(blocks_per_sample):
+            start = rng.randrange(span_weeks - block_length + 1)
+            end = start + block_length
+            candidate_total += prefix[end][0] - prefix[start][0]
+            baseline_total += prefix[end][1] - prefix[start][1]
+            denominator += prefix[end][2] - prefix[start][2]
+        if denominator:
+            differences.append(100 * (candidate_total - baseline_total) / denominator)
+    if differences:
+        result.update(
+            ci_low=quantile(differences, 0.025),
+            ci_high=quantile(differences, 0.975),
+            resamples=len(differences),
+        )
+    return result
 
 
 def block_metrics(rows: list[dict], horizon: int, size: int = BLOCK_WEEKS) -> dict:

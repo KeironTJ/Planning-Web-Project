@@ -487,6 +487,7 @@ def test_rolling_form_preflights_before_queueing_and_saves_exact_settings(
     assert seen["settings"] == run.result["settings"] and seen["event_types"] == frozenset()
     html = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}")
     assert html.status_code == 200
+    assert b"Paired WAPE differences vs same week last year" in html.data
     for text in (b"rolling evaluation", b"Same financial week last year", b"Recorded shutdown",
                  b"Parameter selection by evaluation year", b"Next development forecasts", b"2024",
                  b"4-week WAPE", b"Skill vs last year", b"Last year + recent growth",
@@ -550,6 +551,7 @@ def test_customer_rolling_experiment_preflight_worker_and_saved_rendering(
     run = db_session.get(ForecastExperiment, run.id)
     assert run.status == "completed", run.error
     assert run.result["code_sha256"]["customer_forecasting.py"]
+    assert run.result["code_sha256"]["evaluation_diagnostics.py"]
     assert len(run.result["customer_forecasting"]["ranking"]["customers"]) == 5
     assert any(row["model"] == "customer_sum" for row in run.result["scores"])
     html = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}")
