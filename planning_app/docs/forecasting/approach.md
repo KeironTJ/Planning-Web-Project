@@ -1224,69 +1224,371 @@ history. The week-1 result rests on 2 forecast pairs.
 - Re-test the split and the event model after the 2026/27 sale has been
   observed.
 
-### Prospective evaluation: proposed first test contract
+## Project 1 completion review: 7 December 2026
+
+This section reviews each planned delivery stage before forecasts are issued
+for monitoring. Each stage records what is complete, what remains and the
+decision taken. The decisions below were made pragmatically to start the
+first prospective cohort. They may be revisited only before the cohort's
+first issue, never after results are seen; a later change needs a new,
+separately named cohort.
+
+### Stage 1: business definition for the first cohort
+
+| Item | Decision |
+| --- | --- |
+| Users and decision | The Planning team, for weekly capacity and resourcing and the S&OP review |
+| Target | Weekly net GBP intake for the whole company: nonvoid VA05 release value by Epicor order date, in Monday-start financial weeks |
+| Order count and `Release Qty` | Not in the first cohort. Project 1 phase 1 closes on GBP; count and quantity forecasts become Project 1 phase 2, started once the GBP cohort is running |
+| Groups | Company total only. Customer-group reporting is a later extension |
+| Cadence | Every Monday: capture that morning's extract, run the frozen settings on it, then issue both methods from that run |
+| Issued weeks | The run's 12 outlook weeks begin with the partial capture week, which is not issued. The 11 later weeks are issued, at leads of 7 to 77 days |
+| Scored leads | **7 days** (the following week) is the primary lead for the paired test. **28 and 77 days** are reported descriptively. Every lead is scored separately, never pooled |
+| Cohort name | `P1-GBP-weekly-v1` |
+| Methods | `Combined` against the `same-week-last-year` benchmark only (Series C5) |
+| Shutdown weeks | A week with no releases inside a recorded company-wide shutdown event is a zero actual, as in the experiments. It counts in GBP error, MAE, WAPE error and bias but is outside the 10% denominator. Issued values for shutdown weeks are the model output unchanged, as in the retrospective scores |
+| Accuracy objective | Absolute error no greater than 10% of the actual, for each nonzero-actual week |
+| Acceptance of the 10% objective | At the 7-day lead, at least **35%** of nonzero-actual weeks within 10%, and no fewer such weeks than the benchmark |
+| Over- versus under-forecasting | Treated as equally costly: errors are scored symmetrically (MAE, WAPE). Guardrail: Combined's absolute bias must be no greater than the benchmark's. Weeks over and under by more than 10% are reported separately |
+
+**Evidence for the accuracy threshold.** Run 26 (C5a, `DEV-12`) gives the
+retrospective rate of weekly forecasts within a band of the actual, on
+nonzero-actual targets from rolling origins every four weeks:
+
+| Method | Within 5% | Within 10% | Within 20% | 4-week totals within 10% |
+| --- | ---: | ---: | ---: | ---: |
+| Combined | 22% | 40% | 65% | 18 of 37 (49%) |
+| Same week last year | 19% | 33% | 59% | 20 of 37 (54%) |
+| Last year + recent growth | 18% | 33% | 63% | 20 of 37 (54%) |
+
+A run's first saved lead is the partial capture week, so a live lead of 7, 28
+or 77 days corresponds to saved leads 2, 5 and 12:
+
+| Live lead | Combined within 10% | Same week last year within 10% |
+| --- | ---: | ---: |
+| 7 days | 14 of 38 (36.8%) | 13 of 38 (34.2%) |
+| 28 days | 13 of 35 (37.1%) | 7 of 35 (20.0%) |
+| 77 days | 13 of 35 (37.1%) | 14 of 35 (40.0%) |
+
+Across all leads, Combined missed by more than 10% in 135 weeks over and 127
+under, which is balanced. The benchmark missed in 110 weeks over and 181
+under, which shows a persistent under-forecast. Weekly intake is volatile: no
+evaluated method placed most weeks within 10%, so a requirement that most
+weeks fall within 10% is not supported by the evidence. The 35% floor sits
+just below the matching retrospective rate (36.8%). It is a no-deterioration
+check, not an ambition. These are repeatedly examined development results,
+so the prospective rate may be lower.
+
+### Stage 2: reliable history
+
+`DEV-12` was captured on 1 December 2026 and covers orders from 1 January 2021
+to 1 December 2026: 246,929 rows, SHA-256 `332d8e2ec1?`.
+
+| Financial year | Weeks | Usable | No releases | Partial |
+| --- | ---: | ---: | ---: | ---: |
+| 2021 | 52 | 52 | 0 | 0 |
+| 2022 | 52 | 52 | 0 | 0 |
+| 2023 | 52 | 52 | 0 | 0 |
+| 2024 | 53 | 51 | 2 | 0 |
+| 2025 | 52 | 51 | 1 | 0 |
+| 2026 (to capture) | 48 | 47 | 0 | 1 |
+
+There are no week-level quality exceptions. The three weeks with no releases
+(23 and 30 December 2024 and 29 December 2025) are exactly the recorded
+Christmas shutdown weeks, which the frozen settings score as zero intake.
+
+**Decision.** The history is reliable enough for a shadow cohort on the
+documented nonvoid VA05 GBP basis. The 2.06% residual against copied nonvoid
+VA05 in the SOI worksheet is a reconciliation difference, not an error rate;
+published SOI also includes Shop and reporting adjustments. Further Finance
+review is recommended reference validation, not an agreed additional sign-off
+gate or an application restriction on issuing and monitoring. Operational
+adoption is a separate business decision; the earlier wording overstated a
+recommendation as a prerequisite.
+
+### Stages 3 and 4: demand features and benchmarks
+
+The target, features and benchmark are frozen with the run settings below.
+The learned candidates use the previous week (lag 1), the same week last year,
+and the year-start signal (Series C3). The Christmas shutdown is filled as
+zero intake. Loaf (customer 5000) is split out only for the separate split
+view, which is not issued. `Combined` blends last year adjusted for recent
+growth with the learned model that scored best in earlier tuning. Each run
+re-selects the weight, partner and growth window on tuning data only; in run
+26 this was an equal weight with `gradient_boosting_lag1_year_start` and a
+26-week growth window. The 9.1% planned growth is reported as a separate
+scenario and does not feed `Combined`. The benchmark is the same
+financial week last year (19.8% WAPE in run 26). No event features are used
+(`event_types` is empty).
+
+**Decision.** EDA and benchmarking are complete for phase 1. New features,
+group forecasts and the Loaf split belong to later, separately named cohorts.
+
+### Stage 5: frozen model and weekly retraining
+
+The cohort uses run 26's settings exactly, except for the evaluation end,
+run name and question. These are held in `app/forecasting/forecast_cohort.py`
+(`FROZEN_SETTINGS`):
+
+- training from 4 January 2021, tuning from 2 January 2023, evaluation from
+  1 January 2024, expanding window, 12-week horizon, retraining every 4 weeks;
+- WAPE selection over regression and three gradient-boosting variants,
+  with the run 26 search grid and fit budget of 10,000;
+- company scope, no aggregation levels or customer limit, 9.1% planned
+  growth, shutdown weeks as zero, Loaf split view, four seasonal review periods.
+
+**Retraining policy.** Each Monday the frozen settings are refitted on that
+morning's extract, with the evaluation ending on the Sunday before capture.
+The automatic choice of each model's latest tuned settings is part of the
+frozen procedure; there is no manual retuning. A run takes 30-45 seconds.
+Model runs are disabled in production, so the cohort runs in the development
+application.
+
+**Decision.** Development is frozen for phase 1. Any change to the settings,
+methods or code that alters forecasts needs a new cohort name.
+
+### Stage 6: issue and monitor
+
+The application now supports the frozen cohort end to end:
+
+- **Generate forecasts** (Weekly forecast homepage) queues a run with the
+  frozen settings on the latest saved extract only. The previous run controls
+  remain under advanced controls in issued history.
+- **Issue forecasts** creates entries for both methods for every
+  outlook week after today, rounded to pence and labelled
+  `P1-GBP-weekly-v1`, with the run and extract recorded. It refuses unless it
+  is Monday, the run is complete, its extract is the latest and was captured
+  today, its settings match the frozen settings, its evaluation ends on the
+  previous Sunday, it has no event features or manual shutdown periods, and
+  the cohort has not already been issued today.
+- **Monitoring** scores cohort entries per method and issue lead, with MAE,
+  WAPE, bias, weeks within 10%, and weeks over and under by more than 10%.
+  Recorded company-wide shutdown weeks with no releases are scored as zero
+  actuals. Manual entries are summarised separately and are not part of the
+  paired comparison.
+- The **paired comparison** uses the 7-day lead only. Its 95% interval needs
+  at least 52 paired weeks whose span covers a complete financial year; a
+  missing week inside the year no longer withholds it. Blocks wrap around the
+  span so the first and last weeks are drawn as often as any other. Once the
+  interval is available, the page shows each acceptance check.
+
+Apply the database migration (`flask db upgrade`, revision `b83e5d1c2a47`)
+before the first issue.
+
+**Weekly issue procedure.**
+
+1. Monday morning: refresh Planning's local source through the existing
+   Epicor import arrangements, then open **AI Tools > Weekly forecast**.
+2. Select **Save today's data**, if offered. This saves and checks the local
+   VA05 data from 1 January 2021 through today without asking for dates or
+   contacting Epicor. Investigate new coverage gaps and source changes;
+   completing every EDA screen is not a weekly requirement.
+3. Select **Generate forecasts**, then **Refresh status** until complete.
+   Review the two-method preview and select **Issue forecasts**. The page
+   skips already completed actions and shows errors rather than offering
+   an invalid issue. Do not issue manually, edit values or re-issue that day.
+4. Before the Christmas weeks are scored, record the company-wide shutdown
+   for 2026/27 as a business event so the closed week scores as zero rather
+   than being excluded.
+5. Review monitoring against the latest extract. If an issue is missed, leave
+   the gap; do not back-fill.
+
+**Workflow simplification.** Routine issuance and research are separate
+journeys. The homepage shows the next weekly action; data findings, intake
+exploration, model configuration and comparisons are available under
+**Research & setup**, not a mandatory Extract > EDA > Explore > Model > Tuning
+chain. The existing frozen procedure still repeats automatic tuning and
+rolling evaluation behind the scenes. This interface change does not alter
+forecasts, choose a new model or add an automatic import/issue schedule.
+Changing that computational procedure would need a separately named cohort.
+Monitoring and issued-history navigation use the latest data by default,
+while research pages retain their selected extract.
+
+**Timeline.** The first issue on 7 December 2026 targets the week of 14
+December at the 7-day lead. Financial year 2027 runs from 4 January 2027 to
+the week starting 27 December 2027. The paired interval first becomes
+available from the 3 January 2028 extract, with about 55 paired weeks. Until
+then the monitoring page reports the running scores without a verdict.
+
+**Still open after this review.**
+
+- Reference validation of the GBP reconciliation, with further Finance review
+  recommended rather than an agreed mandatory sign-off.
+- Phase 2: order count and `Release Qty` forecasts.
+- Project 2 and the four-week planning candidate, each with its own protocol.
+
+### Simplified forecasting workflow: 7 December 2026
+
+**Question.** Is the frozen cohort procedure (rolling tuning over regression
+and three gradient-boosting variants, growth adjustment and a combined
+forecast) proportionate for a short Level 7 project? Can each step be
+explained and reproduced?
+
+**Reasoning.** The method had grown through more than 25 research runs and
+needed background jobs, about 10,000 lines of forecasting code and many
+screens. The course material (modules 3.04 to 3.06 and the forecasting project
+brief) uses a simpler, defensible pattern: EDA, a date-based train/test split,
+at least three models including a naive baseline and SARIMA(X), two or more
+error metrics, and a forecast-versus-actual chart. A draft five-step engine
+(locked history, feature registers, model versions and reviews) was built and
+then removed before use, because it added more structure rather than less.
+
+**Decision.** AI Tools now follows that pattern for company weekly net GBP:
+
+1. Data capture, record review, EDA and the business calendar are unchanged.
+2. The last 12 completed weeks are the hold-out test set. Models fit only on
+   earlier weeks.
+3. Three models: same week last year (baseline); SARIMA (1,0,1)(1,1,0,52)
+   with a shutdown exogenous flag; gradient boosting (200 trees, depth 2,
+   learning rate 0.05) on week of year, same week last year and the shutdown
+   flag. Shutdown target weeks are set to zero. Unusable weeks are linearly
+   interpolated for fitting and excluded from scoring.
+4. Metrics: MAE, RMSE, WAPE, signed bias, skill versus the same-week-last-year
+   baseline, MAPE (nonzero actuals) and weeks within 10% of actual. Positive
+   bias means overforecast; positive skill means lower MAE than the baseline.
+5. Issue refits each model on all completed weeks and saves the 12 weeks
+   from next Monday as the `Weekly forecast` cohort, once per saved extract.
+   Monitoring scores them as actuals complete. The hold-out scores are stored
+   in the issue's audit entry. Earlier draft rules (issue only from data saved
+   in the last seven days, and a separate latest-extract check in the model
+   code) were removed. The page still issues only from the latest extract.
+
+**Scope.** The project's core deliverable is the hold-out comparison of three
+models (steps 2 to 4). Issuing and monitoring are the lightweight follow-on
+that checks the chosen model on real, unseen weeks. They answer the business
+question of whether the forecast stays within 10% of actual once it is in use.
+
+Fixed, published hyperparameters keep the comparison free of tuning on the
+test weeks. Adding tuning, customer or product features is a later, separately
+documented change.
+
+**Evidence.** On extract DEV-13 (captured 7 December 2026; test weeks
+14 September to 30 November 2026):
+
+| Model | MAE | RMSE | WAPE | Bias | Skill vs baseline | MAPE | Weeks within 10% |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Same week last year | 70,709 | 90,639 | 19.6% | -68,193 | 0.0% | 18.5% | 4 of 12 |
+| SARIMA | 59,625 | 77,100 | 16.5% | -55,642 | +15.7% | 15.3% | 6 of 12 |
+| Gradient boosting | 79,506 | 95,151 | 22.0% | -76,058 | -12.4% | 20.1% | 3 of 12 |
+
+SARIMA beat the baseline on every metric. Gradient boosting did not, which
+suggests its three features add little beyond last year's value. Twelve weeks
+is a small test set, so the ranking is provisional until monitoring
+accumulates prospective weeks.
+
+**Effect on the frozen cohort.** `P1-GBP-weekly-v1` is archived. Its issued
+entries and the paired-comparison rules above are kept for reference but are
+no longer the weekly routine.
+
+**Promotion variants (7 December 2026).** *Question:* does a flag for the Loaf
+Christmas sale (recorded promotions 2024/25, 2025/26 and 2026/27) improve the
+forecast? *Decision:* add it as separate "+ promotion" variants of SARIMA and
+gradient boosting rather than changing the originals, so both are compared.
+*Evidence (DEV-13):*
+
+| Model | MAE | RMSE | WAPE | Bias | Skill vs baseline | MAPE | Weeks within 10% |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| SARIMA + promotion | 59,870 | 77,371 | 16.6% | -56,002 | +15.3% | 15.4% | 6 of 12 |
+| Gradient boosting + promotion | 80,654 | 95,992 | 22.4% | -77,093 | -14.1% | 20.4% | 3 of 12 |
+
+The test weeks (September to November) contain no promotion weeks, so this
+hold-out cannot show whether the flag helps; the small differences come from
+refitting. The flag also overlaps seasonality: the sale ran at the same time
+in both training years, so the seasonal term and last year's value already
+carry most of the uplift. Forecasts for December to January differ by under
+2% from the originals. The issued December to January weeks are the first
+real test of the flag.
+
+**SARIMA order selection experiment (7 December 2026).** To test whether
+selecting settings helps, four non-seasonal orders, `(1,0,1)` (the fixed
+configuration), `(1,0,0)`, `(0,0,1)` and `(1,1,1)`, were compared using
+statsmodels. All used seasonal order `(1,1,0,52)` and the existing shutdown
+input, without a promotion input. Each was fitted on expanding history and
+scored by pooled MAE over three consecutive 12-week validation windows:
+5 January–23 March, 30 March–15 June and 22 June–7 September 2026. All fits
+converged. The lowest validation MAE selected `(1,1,1)`.
+
+| Non-seasonal order | Validation MAE, 36 weeks |
+| --- | ---: |
+| (1,0,1), fixed | 40,924 |
+| (1,0,0) | 43,851 |
+| (0,0,1) | 43,864 |
+| (1,1,1), selected | 37,678 |
+
+Refitting each order on the full pre-test history and scoring the same
+12-week hold-out on DEV-13 gives:
+
+| Model | MAE | RMSE | WAPE | Bias | MAPE | Weeks within 10% |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fixed SARIMA | 59,625 | 77,100 | 16.5% | -55,642 | 15.3% | 6 of 12 |
+| Selected SARIMA | 49,881 | 64,598 | 13.8% | -37,192 | 13.0% | 5 of 12 |
+
+The selected order reduced hold-out MAE by 16.3%, but reached the 10% target
+in one fewer week. This is exploratory: the hold-out had already been
+inspected, the candidate set is small, and retrospective folds use the
+current extract and calendar rather than saved as-of snapshots. Prospective
+results are needed before concluding that tuning generalises. This experiment
+did not change the application model or issue any forecasts.
+
+### Prospective evaluation: first test contract
 
 The retrospective evidence supports a narrow test, not a choice of operational
-default. For the first prospective weekly-GBP cohort, keep the candidate set to
-the **Combined** forecast and its **same-week-last-year** benchmark. Do not add
-the split, event model, individual learned models, plan scenario or new tuning
-variants to this cohort. The split remains a December–January view; the
-growth-adjusted last-year method remains a separate four-week planning
-candidate and must not be judged on the weekly monitoring score.
+default. For the first prospective weekly-GBP cohort, `P1-GBP-weekly-v1`, keep
+the candidate set to the **Combined** forecast and its **same-week-last-year**
+benchmark. Do not add the split, event model, individual learned models, plan
+scenario or new tuning variants to this cohort. The split remains a
+December?January view; the growth-adjusted last-year method remains a
+separate four-week planning candidate and must not be judged on the weekly
+monitoring score.
 
-Before issuing either method, freeze the target definition, issue lead and
-cadence, forecast source-extract hash, method labels and acceptance rules. Issue
-both methods for the same target weeks at the same fixed lead, with one entry
-per method-target pair. The monitoring page selects the latest issue for a
-method-target pair, so revisions under the same label would replace earlier
-entries in the scored view. Monitoring derives each issue lead in calendar days
-from the issue timestamp and target-week start; it withholds the paired
-interval if the two methods differ on a target or if the cohort uses more than
-one lead. A changed method belongs in a separately named cohort and must not be
-substituted after results are seen.
+The target definition, cadence, leads, method labels, run settings and
+acceptance rules are frozen in Stage 1 and Stage 5 above and in
+`app/forecasting/forecast_cohort.py`. Both methods are issued from one run for
+the same target weeks, with one entry per method, target and lead. Each run
+records its source-extract hash. Monitoring derives each issue lead in calendar
+days from the issue timestamp and target-week start, and scores each lead
+separately. It withholds the paired interval if the two methods differ in lead
+on a target week. A changed method belongs in a separately named cohort and
+must not be substituted after results are seen.
 
-**Provisional schedule recommendation (not yet frozen).** Start with a
-weekly-loading cohort: issue once each Monday at a fixed time for the week
-starting the following Monday, giving both methods a seven-calendar-day lead
-from the same saved extract. This is a narrow first test, consistent with the
-initial near-term proposal; it does not validate the full Project 1 horizon of
-up to 12 weeks. If the intended decision is capacity or S&OP planning at a
-longer lead, evaluate that lead separately rather than generalizing the
-one-week result. Retrospective scores pooled across a 12-week horizon do not
-establish which single lead is operationally best.
+**Schedule.** Issue once each Monday from that morning's extract, covering the
+11 complete outlook weeks after the issue date. The paired test uses only the
+seven-day lead. The 28- and 77-day leads are scored separately and reported
+descriptively; a one-week result does not validate longer leads, and
+retrospective scores pooled across a 12-week horizon do not establish which
+single lead is operationally best.
 
-**Business accuracy objective.** The desired forecast is within 10% of actual.
-For the proposed weekly cohort, interpret this provisionally as an absolute
-error no greater than 10% of the absolute actual weekly GBP value. For example,
-an actual of £100,000 gives a £90,000–£110,000 target range. Report the number
-and proportion of eligible, nonzero-actual weeks within that range, as well as
-the size and direction of misses. A zero actual has no meaningful percentage
-error: report its GBP error separately instead of dividing by zero. The
-minimum acceptable proportion of weeks within 10%, and the consequences of
-over- versus under-forecasting, remain to be agreed. A missed week is not
-automatically a failed cohort under this proposal. Monitoring does not yet
-calculate the 10% hit rate.
+**Business accuracy objective.** The desired forecast is within 10% of actual:
+an absolute error no greater than 10% of the absolute actual weekly GBP value.
+For example, an actual of ?100,000 gives a ?90,000??110,000 target range.
+Monitoring reports the number and proportion of nonzero-actual weeks within
+that range, the weeks over and under by more than 10%, and signed bias. A zero
+actual has no meaningful percentage error; it counts in GBP error and bias but
+not in the 10% denominator. The minimum is 35% of nonzero-actual weeks within
+10% at the seven-day lead, and no fewer such weeks than the benchmark (Stage 1).
+A single missed week is not a failed cohort.
 
-Score only identical target weeks with complete, usable, unflagged actuals.
+Score only identical target weeks with complete, usable, unflagged actuals, or
+a recorded company-wide shutdown week with no releases (a zero actual).
 The primary measure is paired weekly WAPE; also report MAE and signed bias.
 Aggregate WAPE is not the proportion of weeks within 10%, nor does a WAPE at
 or below 10% mean that every weekly forecast met the objective.
-The proposed statistical pass rule is lower WAPE for Combined and an upper
-bound below zero for the 95% paired, 8-week block-bootstrap interval of
-`Combined WAPE - same-week-last-year WAPE`, using 2,000 deterministic
-resamples, after at least 52 eligible target weeks spanning a full financial
-year. Do not stop early or retune during this period. If the interval overlaps
-zero, or if Combined has greater absolute bias than the benchmark, the test
-has not passed; retain the benchmark and report the result as inconclusive or
-a guardrail failure.
 
-This is a proposed evaluation rule, not approval to use Combined operationally.
-Prospective monitoring now calculates the paired interval for the exact method
-labels `Combined` and `same-week-last-year`, once there are at least 52 shared
-eligible target weeks spanning a full financial year at one fixed issue lead.
-The statistical rule is suitable for a shadow evaluation, but it does not set
-an operational acceptance rule for the 10% objective. Before operational use,
-agree how often the objective must be met and how over- and under-forecast
-errors affect decisions. Passing the comparison alone is not approval. The
-seven-day schedule above remains a recommendation until agreed; the separate
-four-week planning candidate needs its own aggregation and acceptance protocol.
+**Pass rule.** After at least 52 paired seven-day-lead weeks whose span covers
+a complete financial year, the cohort passes only if all of the following hold:
+
+- the upper bound of the 95% paired block-bootstrap interval of
+  `Combined WAPE - same-week-last-year WAPE` is below zero (circular 8-week
+  calendar blocks, 2,000 deterministic resamples);
+- Combined's absolute bias is no greater than the benchmark's;
+- the 10% acceptance in Stage 1 is met.
+
+Do not stop early or retune during this period. If any check fails, retain the
+benchmark and report the result as inconclusive or a guardrail failure.
+
+Passing is evidence for a shadow evaluation, not approval to use Combined
+operationally. Operational adoption remains a separate business decision on
+the documented GBP basis; further Finance reconciliation is recommended
+reference validation, not an additional agreed gate (Stage 2).
+The separate four-week planning candidate needs its own
+aggregation and acceptance protocol.

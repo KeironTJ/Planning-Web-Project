@@ -22,8 +22,8 @@ The [project approach](approach.md) records analysis findings and planned work.
 
 | Project / measure | Definition | Horizon |
 | --- | --- | --- |
-| Project 1: incoming orders | Distinct new orders assigned to the SOI reporting period by Epicor order date | To be agreed to support output planning |
-| Project 1: intake value and volume | GBP release value and `Release Qty` from imported VA05, assigned to the SOI reporting period by Epicor order date; finished `UNITS` use EA and fabric cuts are typically M | Same intake horizon |
+| Project 1: incoming orders | Distinct new orders assigned to the SOI reporting period by Epicor order date | Next 12 weeks, as for intake value; Project 1 phase 2, not in the first issued cohort |
+| Project 1: intake value and volume | GBP release value and `Release Qty` from imported VA05, assigned to the SOI reporting period by Epicor order date; finished `UNITS` use EA and fabric cuts are typically M | The 11 complete weeks after each Monday issue (7- to 77-day leads). The first cohort forecasts company GBP only; `Release Qty` is phase 2 ([Stage 1](approach.md#stage-1-business-definition-for-the-first-cohort)) |
 | Project 2: shipped output value | Value of goods actually shipped, assigned to actual shipment date | Next 12-16 weeks |
 | Project 2: shipped output volume | Verified quantity actually shipped, assigned to actual shipment date | Next 12-16 weeks |
 | Supporting: unit demand | Units due to ship, assigned to required ship-by date | Weekly planning view |

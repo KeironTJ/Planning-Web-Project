@@ -30,50 +30,74 @@ alternative. Weekly units due to ship remain a supporting planning measure.
 Shipped volume measures quantities, not labour hours. Full units, covers,
 scatters, and other work can place different demands on production.
 
-## Planned workflow
+## Workflow
 
-AI Tools uses one sidebar workflow: **Overview > Prepare data > Explore
-intake > Compare models > Forecasts > Monitoring**. Product categories are a separate supporting tool.
-Breadcrumbs show the current page; the saved-data bar shows the selected
-extract and order-date period. Workflow links keep that extract in context.
-These indicators show location, not sign-off or forecasting readiness.
-On small screens, expand **AI Tools menu** for the same workflow links.
+AI Tools follows the standard forecasting pattern: explore the data, hold out
+the most recent weeks, compare several models, then issue and monitor. The
+homepage lists five steps:
 
-The overview opens the latest saved extract by default, which may be an
-adjusted extract, and recommends reviewing
-unreviewed findings, following up investigation/correction outcomes, or
-checking coverage. Completed reviews are not a data approval. Change extract
-opens the saved-extract library. The Forecasts stage currently provides a
-manual, append-only register for candidate weekly GBP values. It stores the
-issue timestamp, source-extract hash and optional rolling-run reference; it
-does not generate forecasts or approve a candidate. Monitoring matches those
-entries to completed, usable weeks in a selected saved extract; incomplete,
-missing and quality-flagged weeks are not scored. Automated forecast generation
-remains future work. Prospective monitoring provides a paired 8-week
-block-bootstrap interval for the exact `Combined` and `same-week-last-year`
-method labels after at least 52 shared eligible weeks spanning a financial
-year at one fixed issue lead. Monitoring shows each issue's calendar-day lead
-and withholds the paired interval if leads vary. After applying the
-forecast-summary migration, run
-`python manage.py cache-forecast-run-summaries --dry-run` to count existing
-completed runs that need a compact display cache, then run the command without
-`--dry-run` to backfill it. This adds derived summaries without changing saved
-predictions.
+1. **Data & checks.** Refresh Planning's Epicor import, save a VA05 snapshot
+   and review its findings. Agreed decisions on earlier rows carry forward.
+2. **Explore intake.** Weekly value, unusual weeks, seasonality and mix.
+3. **Business calendar.** Record company-wide shutdowns. Recorded shutdown
+   weeks with no releases count as zero; the models forecast zero for them.
+4. **Forecast.** Select **Compare models** to fit three core models on every
+   completed week except the last 12, and score them on those 12 weeks
+   (MAE, RMSE, WAPE, bias, skill versus baseline, MAPE and weeks within 10%).
+   Promotion variants are shown separately. Then select **Issue forecast**:
+   each model is refitted on every completed week and the 12 weeks from next
+   Monday are saved under the cohort `Weekly forecast`.
+5. **Monitoring.** Scores issued values against completed actual weeks, per
+   model and issue lead.
 
-The provisional schedule recommendation is one issue each Monday for the
-following Monday's target week (seven calendar days ahead), comparing only
-`Combined` with `same-week-last-year`. This tests near-term weekly loading, not
-the full Project 1 horizon of up to 12 weeks; the longer-lead and separate
-four-week planning candidates need their own evaluation. This schedule remains
-a proposal: freeze the target, lead, cadence, source extract and acceptance
-rules before entering the cohort. See the
-[prospective evaluation protocol](approach.md#prospective-evaluation-proposed-first-test-contract).
+The models are in `app/forecasting/model_comparison.py`:
 
-The desired business accuracy is within 10% of actual, provisionally interpreted
-per eligible nonzero-actual week. This is separate from aggregate WAPE; the
-monitoring page does not yet calculate the proportion of weeks within 10%.
-Before operational use, agree how often that weekly objective must be met and
-consider the impact of over- versus under-forecasting.
+| Model | Inputs |
+| --- | --- |
+| Same week last year (baseline) | Net GBP in the same financial week a year earlier |
+| SARIMA (1,0,1)(1,1,0,52) | Weekly net GBP history and a shutdown flag |
+| Gradient boosting | Week of year, same week last year and a shutdown flag |
+| SARIMA + promotion | As SARIMA, plus a flag for recorded promotion weeks |
+| Gradient boosting + promotion | As gradient boosting, plus the promotion flag |
+
+Promotion weeks come from **Promotion** events in the Business calendar (any
+scope). The variants are scored and issued alongside the originals.
+WAPE is total absolute error divided by total absolute actuals; positive bias
+means overforecast. Skill is the percentage MAE improvement over the baseline
+on the same eligible weeks. Positive skill is better; negative skill is worse.
+
+Weeks with quality exceptions are interpolated for fitting and left out of
+scoring. Issuing uses the latest saved extract and runs once per extract. Save
+fresh data and issue on a Monday so the first target is seven days ahead.
+Model fitting is development-only. The hold-out scores are saved in the audit
+log with each issue.
+
+The project's core deliverable is the hold-out comparison in step 4. Issuing
+and monitoring are the lightweight follow-on that checks the chosen model as
+real weeks complete.
+
+Earlier research tools (Model research, the frozen `P1-GBP-weekly-v1`
+cohort and its issued history, and Product categories) are under **Archive**.
+Their issued entries are retained and still appear in monitoring.
+
+Monitoring does not score incomplete, missing or quality-flagged weeks. The
+paired comparison interval applies only to the archived cohort's `Combined`
+and `same-week-last-year` methods. After applying the forecast-summary
+migration, run `python manage.py cache-forecast-run-summaries --dry-run`,
+then without `--dry-run`, to backfill display summaries for older research
+runs.
+The desired business accuracy is within 10% of actual for each nonzero-actual
+week. At the matching retrospective lead, Combined met it in 36.8% of weeks, so
+the cohort's acceptance is at least 35% at the seven-day lead and no fewer such
+weeks than the benchmark. Over- and under-forecasting are treated as equally
+costly, with a guardrail that Combined's absolute bias is no greater than the
+benchmark's. These decisions and the completed stage review are recorded in
+the [Project 1 completion review](approach.md#project-1-completion-review-7-december-2026)
+and the [first test contract](approach.md#prospective-evaluation-first-test-contract).
+The Finance reconciliation is reference validation of the GBP basis, not an
+agreed additional sign-off requirement or a restriction on issuing and
+monitoring the cohort. Operational adoption remains a separate business
+decision from completing the shadow evaluation.
 
 The browser will support:
 
