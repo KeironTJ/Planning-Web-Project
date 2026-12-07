@@ -121,7 +121,7 @@ def test_tuning_run_is_separate_from_comparisons_and_respects_permissions(
     assert "No legacy shutdown flags were configured" in html
     assert "19.00%" in html and "123.00" in html and "did not converge" in html
     assert "not an untouched final holdout" in html
-    assert 'aria-current="page">Compare models' in html
+    assert 'aria-current="page">Model research' in html
     comparison = client.get(f"/ai-tools/workflow/experiments?extract_id={extract.id}")
     assert b"No saved comparison for this extract" in comparison.data
     assert b"No completed comparisons" in client.get("/ai-tools/experiments/history").data

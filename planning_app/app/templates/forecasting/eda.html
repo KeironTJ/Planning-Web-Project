@@ -12,7 +12,7 @@
   <section class="card"><div class="card-body p-4">
     <h2 class="h5">Start with saved data</h2>
     <p>No saved extract yet. Save an extract to explore order intake.</p>
-    <a class="btn btn-primary" href="{{ url_for('forecasting.data_readiness', _anchor='saved-extracts') }}">Prepare data</a>
+    <a class="btn btn-primary" href="{{ url_for('forecasting.data_readiness', _anchor='saved-extracts') }}">Saved data &amp; checks</a>
   </div></section>
   {% elif not has_weekly %}
   <div class="alert alert-warning">This extract lacks the fields needed for weekly analysis. Choose a newer extract; live values are not used to fill missing data.</div>
@@ -44,7 +44,7 @@
     {% endfor %}
   </div>
   <p class="small text-muted">Weekly intake, mix and unusual weeks can be viewed by financial year. Coverage and time patterns include years in the saved period.</p>
-  <a href="{{ url_for('forecasting.workflow_todo', stage='experiments', extract_id=extract.id) }}">Next: compare models <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+  <a href="{{ url_for('forecasting.business_events') }}">Next: business calendar <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
   {% endif %}
   {% if extract %}
   <details class="card mt-4">

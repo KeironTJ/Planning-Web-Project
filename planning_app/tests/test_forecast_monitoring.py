@@ -1,9 +1,9 @@
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
-from app.forecasting.forecast_monitoring import _paired_wape_interval
+from app.forecasting.forecast_monitoring import _paired_wape_interval, build_forecast_monitoring
 from app.forecasting.models import (
-    ForecastDataExtract, ForecastDataRecord, ForecastIssuedPrediction,
+    ForecastBusinessEvent, ForecastDataExtract, ForecastDataRecord, ForecastIssuedPrediction,
 )
 from app.forecasting.weekly_intake import REQUIRED_FIELDS, financial_year_start
 from .conftest import login
@@ -106,7 +106,62 @@ def test_paired_wape_interval_waits_for_full_financial_year():
     assert "full financial year" in interval["reason"]
 
 
-def actual_extract(db_session):
+def paired_year(skip=(), extra_weeks=0, candidate_error=None, benchmark_error=None):
+    start = financial_year_start(2027)
+    weeks = (financial_year_start(2028) - start).days // 7 + extra_weeks
+    combined, benchmark = {}, {}
+    for offset in range(weeks):
+        if offset in skip:
+            continue
+        target = start + timedelta(weeks=offset)
+        actual = Decimal("1000")
+        combined[target] = (actual + (candidate_error or (lambda _: Decimal("50")))(offset), actual, 7)
+        benchmark[target] = (actual + (benchmark_error or (lambda _: Decimal("-150")))(offset), actual, 7)
+    return {"Combined": combined, "same-week-last-year": benchmark}
+
+
+def test_paired_wape_interval_allows_a_missing_week_inside_the_financial_year():
+    methods = paired_year(skip={20}, extra_weeks=2)
+
+    interval = _paired_wape_interval(methods)
+
+    assert interval["paired_weeks"] == len(methods["Combined"])
+    assert interval["ci_high"] < 0
+    assert interval["acceptance"] == {"wape": True, "bias": True, "within_band": True, "passed": True}
+    assert interval["candidate"]["within_band_percent"] == 100
+    assert interval["benchmark"]["under_band"] == interval["paired_weeks"]
+
+
+def test_paired_wape_interval_weights_edge_weeks_like_any_other_week():
+    # Combined is worse only in the first and last weeks; unwrapped blocks rarely drew them.
+    last = (financial_year_start(2028) - financial_year_start(2027)).days // 7 - 1
+    methods = paired_year(candidate_error=lambda offset: Decimal("900" if offset in (0, last) else "50"),
+                          benchmark_error=lambda _: Decimal("80"))
+
+    interval = _paired_wape_interval(methods)
+
+    assert interval["ci_low"] <= interval["difference"] <= interval["ci_high"]
+    assert interval["acceptance"]["passed"] is False
+
+
+def test_paired_wape_acceptance_requires_the_within_band_floor():
+    methods = paired_year(candidate_error=lambda offset: Decimal("90" if offset % 3 else "150"),
+                          benchmark_error=lambda _: Decimal("400"))
+
+    interval = _paired_wape_interval(methods)
+
+    assert interval["ci_high"] < 0
+    assert interval["candidate"]["within_band_percent"] > 60
+    assert interval["acceptance"]["passed"] is True
+    methods = paired_year(candidate_error=lambda offset: Decimal("120" if offset % 3 else "90"),
+                          benchmark_error=lambda _: Decimal("400"))
+    interval = _paired_wape_interval(methods)
+    assert interval["candidate"]["within_band_percent"] < 35
+    assert interval["acceptance"]["within_band"] is False
+    assert interval["acceptance"]["passed"] is False
+
+
+def actual_extract(db_session, extra_rows=()):
     extract = ForecastDataExtract(
         captured_at=datetime(2027, 1, 25, tzinfo=timezone.utc), source="bskyVA05v1",
         rules_version="test", row_count=0, content_hash="c" * 64,
@@ -120,6 +175,7 @@ def actual_extract(db_session):
         (2, "2027-01-11", "200000"),
         (3, "2027-01-18", "150000"),
         (4, "2027-01-18", None),
+        *extra_rows,
     ]
     for source_row_id, order_date, amount in rows:
         db_session.add(ForecastDataRecord(
@@ -203,8 +259,8 @@ def test_monitoring_uses_latest_issue_and_scores_only_usable_complete_actuals(
     assert "Quality-flagged week; excluded from scores" in html
     assert "Target week is incomplete at extract capture" in html
     assert "No actual week in selected extract" in html
-    assert "Paired prospective comparison" in html
-    assert "requires at least 52 paired eligible target weeks" in html
+    assert "Manually recorded forecasts by method" in html
+    assert "Paired prospective comparison" not in html
     assert "Lead days" in html
     assert '<td class="text-end">29</td>' in html
     assert "90,000.00" not in html
@@ -230,3 +286,56 @@ def test_monitoring_does_not_score_extract_without_required_gbp_fields(
     assert "Required GBP fields missing from actual extract" in html
     assert "Scored weeks</th>" in html
     assert "<td class=\"text-end\">0</td>" in html
+
+
+def test_cohort_monitoring_scores_each_lead_and_recorded_shutdown_zeros(
+    db_session, client, viewer_user,
+):
+    extract = actual_extract(db_session, extra_rows=[(5, "2026-12-21", "50000")])
+    db_session.add(ForecastBusinessEvent(
+        name="Christmas shutdown", event_type="shutdown", scope="all",
+        start_date=date(2026, 12, 24), end_date=date(2027, 1, 1),
+    ))
+    issues = {
+        "2026-12-21": {"2026-12-28": ("0", "0"), "2027-01-04": ("80000", "120000")},
+        "2026-12-28": {"2027-01-04": ("95000", "70000"), "2027-01-11": ("215000", "190000")},
+        "2027-01-04": {"2027-01-11": ("170000", "150000")},
+    }
+    for issued, targets in issues.items():
+        for target, (combined, benchmark) in targets.items():
+            for method, amount in (("Combined", combined), ("same-week-last-year", benchmark)):
+                db_session.add(ForecastIssuedPrediction(
+                    extract_id=extract.id, extract_hash=extract.content_hash, cohort="P1-GBP-weekly-v1",
+                    method=method, target_week_start=date.fromisoformat(target), forecast_gbp=Decimal(amount),
+                    issued_at=datetime.fromisoformat(f"{issued}T09:00:00+00:00"),
+                ))
+    db_session.commit()
+
+    monitoring = build_forecast_monitoring(extract)
+
+    (cohort,) = monitoring["cohorts"]
+    rows = {(row["method"], row["issue_lead_days"]): row for row in cohort["rows"]}
+    primary = rows[("Combined", 7)]
+    assert primary["primary"] is True
+    assert (primary["scored"], primary["zero_actual_weeks"], primary["band_weeks"]) == (3, 1, 2)
+    assert (primary["within_band"], primary["over_band"], primary["under_band"]) == (1, 0, 1)
+    assert rows[("Combined", 14)]["within_band"] == 1
+    assert rows[("same-week-last-year", 7)]["within_band"] == 0
+    shutdown = next(
+        entry for entry in monitoring["entries"]
+        if entry["target_week_start"] == date(2026, 12, 28) and entry["method"] == "Combined"
+    )
+    assert shutdown["actual_gbp"] == 0
+    assert shutdown["status"].startswith("Scored: recorded shutdown")
+    comparison = cohort["paired_comparison"]
+    assert comparison["paired_weeks"] == 3
+    assert comparison["issue_lead_days"] == 7
+    assert "52 paired" in comparison["reason"]
+    assert monitoring["summaries"] == []
+
+    login(client, viewer_user.email, "Viewer!Pass1234")
+    html = client.get(f"/ai-tools/forecasts/monitoring?actual_extract_id={extract.id}").get_data(as_text=True)
+    assert "Cohort P1-GBP-weekly-v1" in html
+    assert "7 (primary)" in html
+    assert "1/2 (50.0%)" in html
+    assert "recorded shutdown with no releases" in html

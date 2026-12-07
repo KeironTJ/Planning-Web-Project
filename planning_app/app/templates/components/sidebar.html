@@ -151,7 +151,7 @@
             {% set ai_selected_id = extract.id if ai_active and extract is defined and extract else extract_id | default(none) if ai_active else none %}
             <li class="sidebar-section">
                 <div class="sidebar-section-heading">
-                    <a href="{{ url_for('forecasting.dashboard', extract_id=ai_selected_id) }}">
+                    <a href="{{ url_for('forecasting.dashboard') }}">
                         <i class="bi bi-cpu me-1"></i>AI Tools
                     </a>
                     <button class="sidebar-section-toggle" type="button" data-bs-toggle="collapse"
@@ -162,41 +162,51 @@
                 </div>
                 <div class="collapse {% if ai_active %}show{% endif %}" id="aiToolsMenu">
                     <ul class="nav flex-column">
+                        {% set ai_archive = ('forecasting.experiment_tuning', 'forecasting.experiment_history', 'forecasting.issued_forecasts', 'forecasting.model_classifications', 'forecasting.model_classification_save', 'forecasting.model_classification_remove') %}
+                        {% for endpoints, href, icon, label in [
+                            (('forecasting.dashboard',), url_for('forecasting.dashboard'), 'bi-speedometer2', 'Overview'),
+                            (('forecasting.data_readiness', 'forecasting.data_extract', 'forecasting.intake_history', 'forecasting.nonpositive_gbp'), url_for('forecasting.data_extract', extract_id=ai_selected_id) if ai_selected_id is not none else url_for('forecasting.data_readiness'), 'bi-clipboard-data', '1. Data & checks'),
+                            (('forecasting.eda', 'forecasting.weekly_intake', 'forecasting.weekly_distribution', 'forecasting.time_patterns', 'forecasting.feature_decisions', 'forecasting.investigate_week', 'forecasting.customer_changes'), url_for('forecasting.eda', extract_id=ai_selected_id), 'bi-bar-chart', '2. Explore intake'),
+                            (('forecasting.business_events',), url_for('forecasting.business_events'), 'bi-calendar-event', '3. Business calendar'),
+                            (('forecasting.weekly_forecast',), url_for('forecasting.weekly_forecast'), 'bi-graph-up-arrow', '4. Forecast'),
+                            (('forecasting.forecast_monitoring',), url_for('forecasting.forecast_monitoring'), 'bi-activity', '5. Monitoring'),
+                        ] %}
                         <li class="nav-item">
-                            <a class="nav-link {% if request.endpoint == 'forecasting.dashboard' %}active{% endif %}"
-                               href="{{ url_for('forecasting.dashboard', extract_id=ai_selected_id) }}">
-                                <i class="bi bi-speedometer2 me-2"></i>Overview
+                            <a class="nav-link {% if request.endpoint in endpoints or (request.endpoint == 'forecasting.workflow_todo' and label == '2. Explore intake' and request.view_args.stage != 'experiments') %}active{% endif %}"
+                               href="{{ href }}">
+                                <i class="bi {{ icon }} me-2"></i>{{ label }}
                             </a>
                         </li>
+                        {% endfor %}
                         <li class="nav-item">
-                            <a class="nav-link {% if request.endpoint in ('forecasting.data_readiness', 'forecasting.data_extract', 'forecasting.intake_history', 'forecasting.nonpositive_gbp') %}active{% endif %}"
-                               href="{{ url_for('forecasting.data_extract', extract_id=ai_selected_id) if ai_selected_id is not none else url_for('forecasting.data_readiness') }}">
-                                <i class="bi bi-clipboard-data me-2"></i>Prepare data
-                            </a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link {% if request.endpoint in ('forecasting.eda', 'forecasting.weekly_intake', 'forecasting.weekly_distribution', 'forecasting.time_patterns', 'forecasting.feature_decisions', 'forecasting.investigate_week') or (request.endpoint == 'forecasting.workflow_todo' and request.view_args.stage in ('distribution', 'time-patterns', 'feature-decisions')) %}active{% endif %}"
-                               href="{{ url_for('forecasting.eda', extract_id=ai_selected_id) }}">
-                                <i class="bi bi-bar-chart me-2"></i>Explore intake
-                            </a>
-                        </li>
-                        <li class="nav-item">
-                            <a class="nav-link {% if request.endpoint == 'forecasting.workflow_todo' and request.view_args.stage == 'experiments' %}active{% endif %}"
-                               href="{{ url_for('forecasting.workflow_todo', stage='experiments', extract_id=ai_selected_id) }}">
-                                <i class="bi bi-graph-up me-2"></i>Compare models
-                            </a>
-                        </li>
-                        <li class="nav-item border-top mt-2 pt-2">
-                            <a class="nav-link {% if request.endpoint in ('forecasting.model_classifications', 'forecasting.model_classification_save', 'forecasting.model_classification_remove') %}active{% endif %}"
-                               href="{{ url_for('forecasting.model_classifications') }}">
-                                <i class="bi bi-tags me-2"></i>Product categories
-                            </a>
+                            <details class="ai-research-nav"{% if request.endpoint in ai_archive or (request.endpoint == 'forecasting.workflow_todo' and request.view_args.stage == 'experiments') %} open{% endif %}>
+                                <summary class="nav-link">Archive</summary>
+                                <ul class="nav flex-column">
+                                    <li class="nav-item">
+                                        <a class="nav-link {% if request.endpoint in ('forecasting.experiment_tuning', 'forecasting.experiment_history') or (request.endpoint == 'forecasting.workflow_todo' and request.view_args.stage == 'experiments') %}active{% endif %}"
+                                           href="{{ url_for('forecasting.experiment_tuning', extract_id=ai_selected_id) }}">
+                                            <i class="bi bi-graph-up me-2"></i>Model research
+                                        </a>
+                                    </li>
+                                    <li class="nav-item">
+                                        <a class="nav-link {% if request.endpoint == 'forecasting.issued_forecasts' %}active{% endif %}"
+                                           href="{{ url_for('forecasting.issued_forecasts') }}">
+                                            <i class="bi bi-journal-check me-2"></i>Issued forecast history
+                                        </a>
+                                    </li>
+                                    <li class="nav-item">
+                                        <a class="nav-link {% if request.endpoint in ('forecasting.model_classifications', 'forecasting.model_classification_save', 'forecasting.model_classification_remove') %}active{% endif %}"
+                                           href="{{ url_for('forecasting.model_classifications') }}">
+                                            <i class="bi bi-tags me-2"></i>Product categories
+                                        </a>
+                                    </li>
+                                </ul>
+                            </details>
                         </li>
                     </ul>
                 </div>
             </li>
             {% endif %}
-
             {% if current_user.has_permission('view_materials') %}
             {% set purchasing_data_endpoints = ('materials.stock_list', 'materials.po_list', 'materials.main_requirements', 'materials.exempt_materials', 'materials.class_labels') %}
             {% set purchasing_endpoints = ('purchasing.dashboard', 'purchasing.overview', 'materials.index', 'materials.shortage', 'materials.component_shortage', 'materials.mrp', 'materials.release_impact', 'purchasing.supplier_delivery') + purchasing_data_endpoints %}

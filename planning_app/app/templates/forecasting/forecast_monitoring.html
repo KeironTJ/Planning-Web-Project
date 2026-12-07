@@ -3,13 +3,16 @@
 {% block tool_page_header %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom pt-2 pb-2 mb-3">
   <h1 class="h3 mb-0">Forecast monitoring</h1>
-  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.issued_forecasts', extract_id=extract.id if extract else none) }}">Issued forecast log</a>
+  <div class="d-flex gap-2">
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.dashboard') }}">Weekly forecast</a>
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.issued_forecasts', extract_id=extract.id if extract else none) }}">Issued forecast log</a>
+  </div>
 </div>
 {% endblock %}
 {% block content %}
 <div class="container-fluid pb-4">
   <div class="alert alert-warning">
-    Scores use the latest prospective entry for each method and target week. Actuals come only from the selected saved extract; incomplete, missing and quality-flagged weeks are not scored or treated as zero.
+    Cohort forecasts are scored per issue lead; manual entries use the latest entry for each method and target week. Actuals come only from the selected saved extract; incomplete, missing and quality-flagged weeks are not scored or treated as zero, except recorded company-wide shutdown weeks with no releases.
   </div>
   {% if extracts %}
   <form method="get" class="d-flex flex-wrap align-items-end gap-2 mb-3">
@@ -31,49 +34,84 @@
   {% if not monitoring.fields_available %}
   <div class="alert alert-danger">This extract does not contain the required weekly GBP fields. No forecasts can be scored against it.</div>
   {% endif %}
+  {% macro accuracy_cells(row) %}
+        <td class="text-end">{{ '{:,.2f}'.format(row.mae) if row.mae is not none else '—' }}</td>
+        <td class="text-end">{{ '{:.2f}%'.format(row.wape) if row.wape is not none else '—' }}</td>
+        <td class="text-end">{{ '{:+,.2f}'.format(row.bias) if row.bias is not none else '—' }}</td>
+        <td class="text-end">{% if row.within_band_percent is not none %}{{ row.within_band }}/{{ row.band_weeks }} ({{ '{:.1f}%'.format(row.within_band_percent) }}){% else %}—{% endif %}</td>
+        <td class="text-end">{{ row.over_band }} / {{ row.under_band }}</td>
+        <td class="text-end">{{ row.zero_actual_weeks }}</td>
+  {% endmacro %}
+  {% set accuracy_heads %}<th class="text-end">MAE GBP</th><th class="text-end">WAPE</th><th class="text-end">Bias GBP</th><th class="text-end">Within 10%</th><th class="text-end">Over / under &gt;10%</th><th class="text-end">Zero-actual weeks</th>{% endset %}
+  <p class="small text-muted">MAE is average absolute GBP error. WAPE is total absolute error divided by total absolute actuals. Positive bias means overforecast. "Within 10%" counts weeks with a nonzero actual where |forecast − actual| ≤ 10% of actual. A week with no releases inside a recorded company-wide shutdown event is scored as a zero actual: it counts in MAE, WAPE error and bias but not in the 10% denominator.</p>
+  {% for cohort in monitoring.cohorts %}
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">Cohort {{ cohort.name }}</h2>
+    <p class="small text-muted">Each issue lead is scored separately; a target forecast at several leads is never pooled. The primary lead is used for the paired comparison.</p>
+    <div class="table-responsive"><table class="table table-sm table-striped align-middle">
+      <thead><tr><th>Method</th><th class="text-end">Lead days</th><th class="text-end">Scored</th><th class="text-end">Pending</th><th class="text-end">Excluded</th>{{ accuracy_heads }}</tr></thead>
+      <tbody>{% for row in cohort.rows %}
+      <tr{% if row.primary %} class="table-primary"{% endif %}>
+        <th>{{ row.method }}</th>
+        <td class="text-end">{{ row.issue_lead_days }}{% if row.primary %} (primary){% endif %}</td>
+        <td class="text-end">{{ row.scored }}</td>
+        <td class="text-end">{{ row.pending }}</td>
+        <td class="text-end">{{ row.excluded }}</td>
+        {{ accuracy_cells(row) }}
+      </tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% set comparison = cohort.paired_comparison %}
+    {% if comparison %}
+    <h3 class="h6 mt-3">Paired prospective comparison</h3>
+    <p class="small text-muted">Compares only shared eligible target weeks for <strong>{{ comparison.candidate_method }}</strong> and <strong>{{ comparison.benchmark_method }}</strong> at one fixed issue lead. The 95% interval resamples circular 8-week calendar blocks 2,000 times with a fixed seed; a negative WAPE difference favors Combined. It is evidence for review, not operational approval.</p>
+    <p class="mb-1"><strong>Paired eligible weeks:</strong> {{ comparison.paired_weeks }}{% if comparison.issue_lead_days is not none %} · <strong>Issue lead:</strong> {{ comparison.issue_lead_days }} days{% endif %}</p>
+    {% if comparison.candidate_wape is not none %}
+    <p class="mb-1"><strong>Combined WAPE:</strong> {{ '{:.2f}%'.format(comparison.candidate_wape) }} · <strong>Same-week-last-year WAPE:</strong> {{ '{:.2f}%'.format(comparison.benchmark_wape) }} · <strong>Difference:</strong> {{ '{:+.2f}'.format(comparison.difference) }} percentage points</p>
+    <p class="mb-1"><strong>Within 10%:</strong> Combined {{ '{:.1f}%'.format(comparison.candidate.within_band_percent) if comparison.candidate.within_band_percent is not none else '—' }} · same-week-last-year {{ '{:.1f}%'.format(comparison.benchmark.within_band_percent) if comparison.benchmark.within_band_percent is not none else '—' }}</p>
+    {% endif %}
+    {% if comparison.ci_low is not none %}
+    <p class="mb-1"><strong>95% paired block-bootstrap interval:</strong> [{{ '{:+.2f}'.format(comparison.ci_low) }}, {{ '{:+.2f}'.format(comparison.ci_high) }}]</p>
+    {% set checks = comparison.acceptance %}
+    <ul class="small mb-0">
+      <li>WAPE interval entirely below zero: <strong>{{ 'Met' if checks.wape else 'Not met' }}</strong></li>
+      <li>Absolute bias no greater than the benchmark: <strong>{{ 'Met' if checks.bias else 'Not met' }}</strong></li>
+      <li>Within 10% on at least 35% of weeks and on no fewer weeks than the benchmark: <strong>{{ 'Met' if checks.within_band else 'Not met' }}</strong></li>
+      <li>Overall: <strong>{{ 'All acceptance checks met' if checks.passed else 'Acceptance not met' }}</strong></li>
+    </ul>
+    {% elif comparison.reason %}
+    <p class="mb-0 text-muted">{{ comparison.reason }}</p>
+    {% endif %}
+    {% endif %}
+  </div></section>
+  {% endfor %}
   {% if monitoring.summaries %}
   <section class="card mb-3"><div class="card-body">
-    <h2 class="h5">Results by candidate method</h2>
-    <p class="small text-muted">MAE is average absolute GBP error. WAPE is total absolute error divided by total absolute actuals. Positive bias means overforecast. Each method uses its own eligible weeks; the paired comparison below uses common weeks at the same fixed lead.</p>
+    <h2 class="h5">Manually recorded forecasts by method</h2>
+    <p class="small text-muted">Uses the latest manual entry for each method and target week, whatever its lead. Manual entries are not part of any paired comparison.</p>
     <div class="table-responsive"><table class="table table-sm table-striped align-middle">
-      <thead><tr><th>Method</th><th class="text-end">Scored weeks</th><th class="text-end">Pending</th><th class="text-end">Excluded</th><th class="text-end">MAE GBP</th><th class="text-end">WAPE</th><th class="text-end">Bias GBP</th></tr></thead>
+      <thead><tr><th>Method</th><th class="text-end">Scored weeks</th><th class="text-end">Pending</th><th class="text-end">Excluded</th>{{ accuracy_heads }}</tr></thead>
       <tbody>{% for summary in monitoring.summaries %}
       <tr>
         <th>{{ summary.method }}</th>
         <td class="text-end">{{ summary.scored }}</td>
         <td class="text-end">{{ summary.pending }}</td>
         <td class="text-end">{{ summary.excluded }}</td>
-        <td class="text-end">{{ '{:,.2f}'.format(summary.mae) if summary.mae is not none else '—' }}</td>
-        <td class="text-end">{{ '{:.2f}%'.format(summary.wape) if summary.wape is not none else '—' }}</td>
-        <td class="text-end">{{ '{:+,.2f}'.format(summary.bias) if summary.bias is not none else '—' }}</td>
+        {{ accuracy_cells(summary) }}
       </tr>
       {% endfor %}</tbody>
     </table></div>
   </div></section>
   {% endif %}
-  {% if monitoring.paired_comparison %}
-  {% set comparison = monitoring.paired_comparison %}
-  <section class="card mb-3"><div class="card-body">
-    <h2 class="h5">Paired prospective comparison</h2>
-    <p class="small text-muted">Compares only shared eligible target weeks for the exact method labels <strong>{{ comparison.candidate_method }}</strong> and <strong>{{ comparison.benchmark_method }}</strong>, issued at one fixed lead across the cohort. The 95% interval resamples 8-week calendar blocks 2,000 times with a fixed seed; a negative WAPE difference favors Combined. It is descriptive evidence, not operational approval.</p>
-    <p class="mb-1"><strong>Paired eligible weeks:</strong> {{ comparison.paired_weeks }}</p>
-    {% if comparison.ci_low is not none %}
-    <p class="mb-1"><strong>Fixed issue lead:</strong> {{ comparison.issue_lead_days }} days before target week</p>
-    <p class="mb-1"><strong>Combined WAPE:</strong> {{ '{:.2f}%'.format(comparison.candidate_wape) }} · <strong>Same-week-last-year WAPE:</strong> {{ '{:.2f}%'.format(comparison.benchmark_wape) }}</p>
-    <p class="mb-0"><strong>WAPE difference (Combined − benchmark):</strong> {{ '{:+.2f}'.format(comparison.difference) }} percentage points · <strong>95% paired block-bootstrap interval:</strong> [{{ '{:+.2f}'.format(comparison.ci_low) }}, {{ '{:+.2f}'.format(comparison.ci_high) }}]</p>
-    {% elif comparison.reason %}
-    <p class="mb-0 text-muted">{{ comparison.reason }}</p>
-    {% endif %}
-  </div></section>
-  {% endif %}
   <section class="card"><div class="card-body">
-    <h2 class="h5">Latest issued forecast per method and target</h2>
-    <p class="small text-muted">Earlier re-issues remain in the issued forecast log. Monitoring scores only the latest entry for each method/week; no model is automatically selected or promoted.</p>
+    <h2 class="h5">Issued forecasts scored</h2>
+    <p class="small text-muted">Earlier re-issues remain in the issued forecast log. Cohort entries are listed per issue lead; manual entries show the latest per method and week. No model is automatically selected or promoted.</p>
     <div class="table-responsive"><table class="table table-sm table-striped align-middle">
-      <thead><tr><th>Target week</th><th>Method</th><th>Issued UTC</th><th class="text-end">Lead days</th><th class="text-end">Forecast GBP</th><th class="text-end">Actual GBP</th><th class="text-end">Error GBP</th><th>Status</th><th>Source</th></tr></thead>
+      <thead><tr><th>Target week</th><th>Cohort</th><th>Method</th><th>Issued UTC</th><th class="text-end">Lead days</th><th class="text-end">Forecast GBP</th><th class="text-end">Actual GBP</th><th class="text-end">Error GBP</th><th>Status</th><th>Source</th></tr></thead>
       <tbody>{% for entry in monitoring.entries %}
       <tr>
         <th>{{ entry.target_week_start | uk_date }}</th>
+        <td>{{ entry.cohort or 'Manual' }}</td>
         <td>{{ entry.method }}</td>
         <td>{{ entry.issued_at | utcfmt('uk-datetime') }}</td>
         <td class="text-end">{{ entry.issue_lead_days }}</td>
@@ -83,7 +121,7 @@
         <td>{{ entry.status }}</td>
         <td><span>Extract {{ entry.source_extract_id }}</span>{% if entry.experiment_id %}<div class="small text-muted">Run {{ entry.experiment_id }}</div>{% endif %}<code class="small text-break">{{ entry.extract_hash }}</code></td>
       </tr>
-      {% else %}<tr><td colspan="9">No issued forecasts have been recorded.</td></tr>{% endfor %}</tbody>
+      {% else %}<tr><td colspan="10">No issued forecasts have been recorded.</td></tr>{% endfor %}</tbody>
     </table></div>
   </div></section>
   {% endif %}

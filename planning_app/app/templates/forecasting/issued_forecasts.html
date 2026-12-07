@@ -3,13 +3,13 @@
 {% block tool_page_header %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom pt-2 pb-2 mb-3">
   <h1 class="h3 mb-0">Issued forecast log</h1>
-  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id if extract else none) }}">Back to model comparison</a>
+  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.dashboard') }}">Weekly forecast</a>
 </div>
 {% endblock %}
 {% block content %}
 <div class="container-fluid pb-4">
   <div class="alert alert-warning">
-    This is a manual, timestamped issue register. It does not generate forecasts or change planning. Record candidate values before their target week starts; monitoring scores them against a selected saved actuals extract.
+    This is the issue history. Use <a href="{{ url_for('forecasting.dashboard') }}">Weekly forecast</a> for the normal Monday routine. Entries are timestamped before their target weeks start; issuing does not change planning.
   </div>
   {% if extracts %}
   <form method="get" class="d-flex flex-wrap align-items-end gap-2 mb-3">
@@ -27,10 +27,45 @@
   {% if not extract %}
   <p>No saved extract is available. Save data before recording forecast provenance.</p>
   {% else %}
+  <details class="card mb-3"><summary class="card-header">Advanced cohort controls</summary><div class="card-body">
+    <h2 class="h5">Frozen cohort {{ cohort_name }}</h2>
+    <p class="small text-muted">Each Monday: capture that morning's VA05 extract, start one run with the frozen settings on it, then issue both {% for label in cohort_methods.values() %}<code>{{ label }}</code>{{ ' and ' if not loop.last }}{% endfor %} from that run for every forecast week after today. The paired test uses the {{ cohort_leads[0] }}-day lead; {{ cohort_leads[1:] | join(' and ') }}-day leads are reported separately. Changing any frozen setting requires a new, separately named cohort.</p>
+    {% if can_manage %}
+    {% if not can_run %}
+    <p class="mb-2 text-muted">Model runs are not enabled in this environment.</p>
+    {% elif not dependencies %}
+    <p class="mb-2 text-muted">Install the optional forecasting dependencies before starting a cohort run.</p>
+    {% elif latest_extract and extract.id == latest_extract.id %}
+    <form method="post" action="{{ url_for('forecasting.forecast_cohort_run', extract_id=extract.id) }}" class="mb-2">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">
+      <button class="btn btn-primary btn-sm" type="submit">Start frozen cohort run on {{ extract.reference }}</button>
+    </form>
+    {% else %}
+    <p class="mb-2 text-muted">Cohort runs use only the latest saved extract.</p>
+    {% endif %}
+    {% endif %}
+    <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+      <thead><tr><th>Run</th><th>Status</th><th>Requested UTC</th><th>Evaluation end</th><th></th></tr></thead>
+      <tbody>{% for run in cohort_runs %}
+      <tr>
+        <th>{{ run.id }}</th>
+        <td>{{ run.status }}</td>
+        <td>{{ run.requested_at | utcfmt('uk-datetime') }}</td>
+        <td>{{ run.display_summary.settings.evaluation_end }}</td>
+        <td>{% if can_manage and run.status == 'completed' %}
+          <form method="post" action="{{ url_for('forecasting.forecast_cohort_issue', run_id=run.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="btn btn-outline-primary btn-sm" type="submit">Issue cohort from run {{ run.id }}</button>
+          </form>
+        {% endif %}</td>
+      </tr>
+      {% else %}<tr><td colspan="5">No frozen-settings run exists for this extract.</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </div></details>
   {% if can_manage %}
-  <section class="card mb-3"><div class="card-body">
-    <h2 class="h5">Record a forecast</h2>
-    <p class="small text-muted">Each entry is retained as entered. A correction or later re-issue creates another timestamped record; it does not overwrite the earlier value. For the proposed paired comparison, use the exact method labels <code>Combined</code> and <code>same-week-last-year</code>.</p>
+  <details class="card mb-3"><summary class="card-header">Record a forecast manually</summary><div class="card-body">
+    <p class="small text-muted">Each entry is retained as entered. A correction or later re-issue creates another timestamped record; it does not overwrite the earlier value. Manual entries are monitored per method but are not part of the frozen cohort's paired comparison.</p>
     <form method="post" action="{{ url_for('forecasting.issued_forecast_add', extract_id=extract.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">
@@ -54,22 +89,23 @@
       </div>
       <button class="btn btn-primary btn-sm mt-3" type="submit">Record forecast</button>
     </form>
-  </div></section>
+  </div></details>
   {% endif %}
   <section class="card"><div class="card-body">
     <h2 class="h5">Recorded forecasts for {{ extract.reference }}</h2>
     <div class="table-responsive"><table class="table table-sm table-striped align-middle">
-      <thead><tr><th>Target week</th><th>Candidate method</th><th class="text-end">Forecast GBP</th><th>Issued UTC</th><th>Run</th><th>Source extract SHA-256</th></tr></thead>
+      <thead><tr><th>Target week</th><th>Candidate method</th><th>Cohort</th><th class="text-end">Forecast GBP</th><th>Issued UTC</th><th>Run</th><th>Source extract SHA-256</th></tr></thead>
       <tbody>{% for entry in entries %}
       <tr>
         <th>{{ entry.target_week_start | uk_date }}</th>
         <td>{{ entry.method }}</td>
+        <td>{{ entry.cohort or 'Manual' }}</td>
         <td class="text-end">{{ '{:,.2f}'.format(entry.forecast_gbp) }}</td>
         <td>{{ entry.issued_at | utcfmt('uk-datetime') }}</td>
         <td>{{ entry.experiment_id if entry.experiment_id else 'Not linked' }}</td>
         <td><code class="small text-break">{{ entry.extract_hash }}</code></td>
       </tr>
-      {% else %}<tr><td colspan="6">No forecast entries have been recorded for this extract.</td></tr>{% endfor %}</tbody>
+      {% else %}<tr><td colspan="7">No forecast entries have been recorded for this extract.</td></tr>{% endfor %}</tbody>
     </table></div>
   </div></section>
   {% endif %}

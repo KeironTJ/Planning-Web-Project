@@ -27,7 +27,7 @@ from .adjustments import (
     finding_adjustment_counts, latest_adjustments, latest_row_exclusions,
     row_exclusion_suggestion_ids, row_exclusion_suggestions, save_adjustment, save_row_exclusions,
 )
-from .business_events import EVENT_TYPES, SCOPES, event_scope_options, retire_event, save_event
+from .business_events import EVENT_TYPES, SCOPES, event_scope_options, retire_event, save_event, snapshot_events
 from .customer_review import customer_choices, review_customer_changes
 from .data_quality import (
     DECISION_STATUSES,
@@ -61,7 +61,15 @@ from .experiments import (
     summarise_run, target_options,
 )
 from .issued_forecasts import save_issued_forecast
+from .forecast_cohort import (
+    COHORT_METHODS, COHORT_NAME, REPORTED_LEAD_DAYS,
+    frozen_cohort_runs, issue_cohort, start_cohort_run,
+)
 from .forecast_monitoring import build_forecast_monitoring
+from .model_comparison import (
+    BAND as FORECAST_BAND, COHORT as FORECAST_COHORT, HORIZON as FORECAST_HORIZON, MODELS as FORECAST_MODELS,
+    cached_compare, future_weeks, issue as issue_forecast, issued_for,
+)
 from .evaluation_diagnostics import paired_block_wape_interval
 from .tuning_config import (
     AGGREGATION_LEVELS, DEFAULT_SEARCH, DERIVED_METHODS, MODEL_NAMES, PRIMARY_MODELS, SEGMENTATION_MODELS,
@@ -174,24 +182,142 @@ def _customer_names(
     }
 
 
+CHART_COLOURS = {
+    "last_year": "var(--ai-year-2)", "sarima": "var(--ai-year-3)", "boosting": "var(--ai-year-4)",
+    "sarima_promo": "var(--ai-year-5)", "boosting_promo": "var(--ai-year-6)",
+}
+
+
+def _forecast_chart(series, test, results, future=None, issued=None) -> dict:
+    """Plot the last year of actuals with hold-out forecasts and any issued forecast on one GBP scale."""
+    actual = series[-52:]
+    starts = [week.start for week in actual] + [week.start for week in (future or [])]
+    values = [week.actual for week in actual if week.actual is not None]
+    lines = {key: list(zip(test, result["values"])) for key, result in results.items()}
+    for points in lines.values():
+        values += [value for _, value in points if value is not None]
+    issued_lines = {}
+    for entry in issued or []:
+        issued_lines.setdefault(entry.method, []).append((entry.target_week_start, float(entry.forecast_gbp)))
+    for points in issued_lines.values():
+        values += [value for _, value in points]
+    low, high = min(values + [0.0]), max(values + [1.0])
+    left, right, top, bottom = 70.0, 610.0, 20.0, 170.0
+    step = (right - left) / max(len(starts) - 1, 1)
+    index = {start: position for position, start in enumerate(starts)}
+
+    def point(start, value):
+        return round(left + index[start] * step, 1), round(bottom - (value - low) / (high - low) * (bottom - top), 1)
+
+    def path(points):
+        parts, previous = [], None
+        for start, value in points:
+            if start not in index:
+                continue
+            x, y = point(start, value)
+            joined = previous is not None and index[start] == previous + 1
+            parts.append(f"{'L' if joined else 'M'}{x},{y}")
+            previous = index[start]
+        return " ".join(parts)
+
+    return {
+        "low": low, "high": high, "top": top, "bottom": bottom, "left": left, "right": right,
+        "first": starts[0], "last": starts[-1],
+        "split": point(test[0].start, low)[0],
+        "actual": path([(week.start, week.actual) for week in actual if week.actual is not None]),
+        "lines": [
+            (key, CHART_COLOURS[key], path([(week.start, value) for week, value in points if value is not None]))
+            for key, points in lines.items()
+        ],
+        "issued": [
+            (method, CHART_COLOURS[next(key for key, label in FORECAST_MODELS.items() if label == method)],
+             path(sorted(points)))
+            for method, points in issued_lines.items() if method in FORECAST_MODELS.values()
+        ],
+    }
+
+
+def _latest_extract():
+    return ForecastDataExtract.query.order_by(ForecastDataExtract.id.desc()).first()
+
+
 @forecasting_bp.route("/")
 @forecasting_bp.route("/dashboard")
 @login_required
 @permission_required("view_planning")
 def dashboard():
-    """Open the dedicated AI Tools section."""
-    extract_id = request.args.get("extract_id", type=int)
-    extract = (
-        ForecastDataExtract.query.get_or_404(extract_id) if extract_id is not None
-        else ForecastDataExtract.query.order_by(ForecastDataExtract.id.desc()).first()
-    )
+    """Four steps: save data, explore it, compare and issue a forecast, then monitor."""
+    extract = _latest_extract()
     counts = _extract_review_counts(extract.id) if extract else {}
     unreviewed = extract.summary.get("flagged_rows", 0) - sum(counts.values()) if extract else 0
+    issued = issued_for(extract.id) if extract else []
+    last_issue = ForecastIssuedPrediction.query.filter_by(cohort=FORECAST_COHORT).order_by(
+        ForecastIssuedPrediction.issued_at.desc(),
+    ).first()
     return render_template(
         "forecasting/dashboard.html", title="AI Tools", extract=extract,
-        review_counts=counts, unreviewed=unreviewed,
+        unreviewed=unreviewed, issued=bool(issued), last_issue=last_issue,
+        next_shutdown=min((
+            date.fromisoformat(event["start"]) for event in snapshot_events()
+            if event["event_type"] == "shutdown" and event["scope"] == "all"
+            and date.fromisoformat(event["end"]) >= date.today()
+        ), default=None),
     )
 
+
+@forecasting_bp.route("/forecast")
+@login_required
+@permission_required("view_planning")
+def weekly_forecast():
+    """Compare the three models on the last 12 completed weeks and issue the next 12."""
+    extract = _latest_extract()
+    can_run = current_app.config.get("APP_ENVIRONMENT") != "production" and dependencies_available()
+    comparison = error = chart = None
+    issued = issued_for(extract.id) if extract else []
+    if extract is not None:
+        run = can_run and request.args.get("run") == "1"
+        try:
+            comparison = cached_compare(extract, run=run)
+        except ValidationError as exc:
+            error = str(exc)
+        else:
+            if run:
+                return redirect(url_for("forecasting.weekly_forecast"))
+    if comparison is not None:
+        future = future_weeks(comparison["series"], after=issued[0].issued_at.date()) if issued else None
+        chart = _forecast_chart(comparison["series"], comparison["test"], comparison["results"], future, issued)
+    rows = {}
+    for entry in issued:
+        rows.setdefault(entry.target_week_start, {})[entry.method] = entry.forecast_gbp
+    return render_template(
+        "forecasting/forecast.html", title="Forecast", extract=extract, comparison=comparison,
+        error=error, chart=chart, models=FORECAST_MODELS, colours=CHART_COLOURS, band=FORECAST_BAND,
+        horizon=FORECAST_HORIZON, issued_rows=sorted(rows.items()),
+        can_manage=current_user.has_permission("manage_planning"), can_run=can_run,
+    )
+
+
+@forecasting_bp.post("/forecast/issue")
+@login_required
+@permission_required("view_planning")
+@permission_required("manage_planning")
+def weekly_forecast_issue():
+    if current_app.config.get("APP_ENVIRONMENT") == "production":
+        abort(403, description="Model fitting is not enabled in production.")
+    if not dependencies_available():
+        flash("Install the forecasting dependencies first.", "warning")
+        return redirect(url_for("forecasting.weekly_forecast"))
+    extract = _latest_extract()
+    try:
+        if extract is None or request.form.get("extract_id", type=int) != extract.id:
+            raise ValidationError("Issue from the latest saved extract.")
+        entries = issue_forecast(extract, current_user.id)
+    except ValidationError as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+    else:
+        flash(f"Forecast issued: {len(entries)} weekly values saved for monitoring.", "success")
+    return redirect(url_for("forecasting.weekly_forecast"))
 
 @forecasting_bp.route("/eda")
 @forecasting_bp.route("/eda/<int:extract_id>")
@@ -766,11 +892,65 @@ def issued_forecasts():
         .all()
         if extract else []
     )
+    cohort_runs = frozen_cohort_runs(extract.id) if extract else []
     return render_template(
         "forecasting/issued_forecasts.html", title="Issued forecast log",
-        extract=extract, extracts=extracts, entries=entries,
+        extract=extract, extracts=extracts, entries=entries, cohort_runs=cohort_runs,
+        cohort_name=COHORT_NAME, cohort_methods=COHORT_METHODS,
+        cohort_leads=REPORTED_LEAD_DAYS,
+        latest_extract=extracts[0] if extracts else None,
         can_manage=current_user.has_permission("manage_planning"),
+        can_run=current_app.config.get("APP_ENVIRONMENT") != "production",
+        dependencies=dependencies_available(),
     )
+
+
+@forecasting_bp.post("/forecasts/cohort/<int:extract_id>/run")
+@login_required
+@permission_required("view_planning")
+@permission_required("manage_planning")
+def forecast_cohort_run(extract_id: int):
+    return_url = url_for("forecasting.issued_forecasts", extract_id=extract_id)
+    if current_app.config.get("APP_ENVIRONMENT") == "production":
+        abort(403, description="Development model experiments are not enabled in production.")
+    if not dependencies_available():
+        flash("Install the optional forecasting dependencies before starting an experiment.", "warning")
+        return redirect(return_url)
+    try:
+        run = start_cohort_run(extract_id, request.form.get("capture_identity", ""), current_user.id)
+    except (ValidationError, NotFoundError) as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+        return redirect(return_url)
+    try:
+        launch_experiment(current_app._get_current_object(), run.id)
+    except RuntimeError:
+        current_app.logger.exception("Could not start cohort run %s", run.id)
+        run.status = "failed"
+        run.active_key = None
+        run.error = "Could not start the background worker. Check application logs."
+        run.finished_at = datetime.now(timezone.utc)
+        db.session.commit()
+        flash(run.error, "danger")
+    else:
+        flash(f"{COHORT_NAME} run {run.id} started. Issue it here once it completes.", "success")
+    return redirect(return_url)
+
+
+@forecasting_bp.post("/forecasts/cohort/issue/<int:run_id>")
+@login_required
+@permission_required("view_planning")
+@permission_required("manage_planning")
+def forecast_cohort_issue(run_id: int):
+    run = ForecastExperiment.query.options(defer(ForecastExperiment.result)).get_or_404(run_id)
+    try:
+        entries = issue_cohort(run_id, current_user.id)
+    except ValidationError as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+    else:
+        flash(f"{len(entries)} {COHORT_NAME} forecasts issued from run {run_id}.", "success")
+    return redirect(url_for("forecasting.issued_forecasts", extract_id=run.extract_id))
 
 
 @forecasting_bp.post("/forecasts/issued/<int:extract_id>")
@@ -805,7 +985,7 @@ def forecast_monitoring():
     )
     monitoring = (
         build_forecast_monitoring(actual_extract)
-        if actual_extract else {"entries": [], "summaries": [], "fields_available": False}
+        if actual_extract else {"entries": [], "summaries": [], "cohorts": [], "fields_available": False}
     )
     return render_template(
         "forecasting/forecast_monitoring.html", title="Forecast monitoring",
@@ -963,7 +1143,7 @@ def data_readiness():
     copy_period = ForecastDataExtract.query.get_or_404(copy_from).order_period if copy_from else None
     return render_template(
         "forecasting/data_readiness.html",
-        title="Prepare data",
+        title="Saved data & checks",
         readiness=get_intake_data_readiness(),
         calendar=CALENDAR,
         calendar_start=FIRST_WEEK,

@@ -343,6 +343,7 @@ class ForecastIssuedPrediction(db.Model):
     experiment_id = db.Column(
         db.Integer, db.ForeignKey("forecast_experiments.id", ondelete="RESTRICT"),
     )
+    cohort = db.Column(db.String(60), index=True)
     method = db.Column(db.String(120), nullable=False)
     target_week_start = db.Column(db.Date, nullable=False)
     forecast_gbp = db.Column(db.Numeric(14, 2), nullable=False)

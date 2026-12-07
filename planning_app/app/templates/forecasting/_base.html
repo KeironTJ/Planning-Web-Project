@@ -16,7 +16,11 @@
   {% set active_stage = 'categories' %}
 {% elif endpoint in ('forecasting.eda', 'forecasting.weekly_intake', 'forecasting.weekly_distribution', 'forecasting.time_patterns', 'forecasting.feature_decisions', 'forecasting.investigate_week', 'forecasting.customer_changes') %}
   {% set active_stage = 'eda' %}
-{% elif endpoint in ('forecasting.experiment_history', 'forecasting.experiment_tuning', 'forecasting.business_events') %}
+{% elif endpoint == 'forecasting.business_events' %}
+  {% set active_stage = 'calendar' %}
+{% elif endpoint == 'forecasting.weekly_forecast' %}
+  {% set active_stage = 'forecast' %}
+{% elif endpoint in ('forecasting.experiment_history', 'forecasting.experiment_tuning') %}
   {% set active_stage = 'experiments' %}
 {% elif endpoint == 'forecasting.issued_forecasts' %}
   {% set active_stage = 'forecasts' %}
@@ -26,23 +30,35 @@
   {% set active_stage = 'eda' if eda_stage else request.view_args.stage %}
 {% endif %}
 {% set selected_id = extract.id if extract is defined and extract else extract_id | default(none) %}
-{% set stage_labels = {'readiness': 'Prepare data', 'eda': 'Explore intake', 'experiments': 'Compare models', 'categories': 'Product categories', 'forecasts': 'Forecasts', 'monitoring': 'Monitoring'} %}
+{% set stage_labels = {'readiness': 'Data & checks', 'eda': 'Explore intake', 'calendar': 'Business calendar', 'forecast': 'Forecast', 'monitoring': 'Monitoring', 'experiments': 'Model research', 'categories': 'Product categories', 'forecasts': 'Issued forecast history'} %}
 {% set stage_home = url_for('forecasting.data_readiness') if active_stage == 'readiness' else url_for('forecasting.eda', extract_id=selected_id) if active_stage == 'eda' else none %}
 <details class="d-md-none mb-3">
   <summary class="small fw-semibold">AI Tools menu</summary>
   <nav class="ai-section-nav mt-2" aria-label="AI Tools navigation">
     {% for key, label, href in [
-      ('overview', 'Overview', url_for('forecasting.dashboard', extract_id=selected_id)),
-      ('readiness', 'Prepare data', url_for('forecasting.data_extract', extract_id=selected_id) if selected_id is not none else url_for('forecasting.data_readiness')),
-      ('eda', 'Explore intake', url_for('forecasting.eda', extract_id=selected_id)),
-      ('experiments', 'Compare models', url_for('forecasting.workflow_todo', stage='experiments', extract_id=selected_id)),
-      ('forecasts', 'Forecasts', url_for('forecasting.issued_forecasts', extract_id=selected_id)),
-      ('monitoring', 'Monitoring', url_for('forecasting.forecast_monitoring', actual_extract_id=selected_id)),
+      ('overview', 'Overview', url_for('forecasting.dashboard')),
+      ('readiness', '1. Data & checks', url_for('forecasting.data_extract', extract_id=selected_id) if selected_id is not none else url_for('forecasting.data_readiness')),
+      ('eda', '2. Explore intake', url_for('forecasting.eda', extract_id=selected_id)),
+      ('calendar', '3. Business calendar', url_for('forecasting.business_events')),
+      ('forecast', '4. Forecast', url_for('forecasting.weekly_forecast')),
+      ('monitoring', '5. Monitoring', url_for('forecasting.forecast_monitoring'))
+    ] %}
+    <a class="btn btn-sm {{ 'btn-primary' if active_stage == key else 'btn-outline-secondary' }}"
+       href="{{ href }}"{% if active_stage == key %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
+    <details class="w-100"{% if active_stage in ('experiments', 'categories', 'forecasts') %} open{% endif %}>
+      <summary class="small fw-semibold">Archive</summary>
+      <div class="d-flex flex-wrap gap-2 mt-2">
+    {% for key, label, href in [
+      ('experiments', 'Model research', url_for('forecasting.experiment_tuning', extract_id=selected_id)),
+      ('forecasts', 'Issued forecast history', url_for('forecasting.issued_forecasts')),
       ('categories', 'Product categories', url_for('forecasting.model_classifications'))
     ] %}
     <a class="btn btn-sm {{ 'btn-primary' if active_stage == key else 'btn-outline-secondary' }}"
        href="{{ href }}"{% if active_stage == key %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
+      </div>
+    </details>
   </nav>
 </details>
 <nav class="ai-breadcrumb small" aria-label="Breadcrumb">
@@ -51,7 +67,7 @@
     {% if active_stage == 'overview' %}
     <span aria-current="page">AI Tools</span>
     {% else %}
-    <a href="{{ url_for('forecasting.dashboard', extract_id=selected_id) }}">AI Tools</a>
+    <a href="{{ url_for('forecasting.dashboard') }}">AI Tools</a>
     {% endif %}
     </li>
     {% if active_stage != 'overview' %}
@@ -74,7 +90,11 @@
     <strong>{{ extract.reference }}</strong>
     <span class="small text-muted">{% if period %}{{ period[0] | uk_date }} to {{ period[1] | uk_date }}{% else %}All retained order dates{% endif %}</span>
   </div>
+  {% if active_stage == 'overview' %}
+  <a class="small fw-semibold" href="{{ url_for('forecasting.data_extract', extract_id=extract.id) }}">Data checks</a>
+  {% else %}
   <a class="small fw-semibold" href="{{ url_for('forecasting.data_readiness', _anchor='saved-extracts') }}">Change extract</a>
+  {% endif %}
 </div>
 {% if extract.derived_from_id %}
 <div class="alert alert-warning small">This is an adjusted, retrospective extract derived from <a href="{{ url_for('forecasting.data_extract', extract_id=extract.derived_from_id) }}">the original capture</a>. Adjustments may not have been known at historical forecast dates.</div>

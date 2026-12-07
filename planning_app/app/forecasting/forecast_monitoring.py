@@ -1,14 +1,17 @@
-"""Compare the latest prospectively issued forecasts with saved actual weeks."""
+"""Compare prospectively issued forecasts with saved actual weeks."""
 
 from collections import defaultdict
 from datetime import timedelta, timezone
 import math
 import random
 
+from .business_events import snapshot_events
 from .evaluation_diagnostics import quantile
+from .experiments import zero_shutdown_weeks
+from .forecast_cohort import ACCURACY_BAND, MIN_WITHIN_BAND_PERCENT, PRIMARY_LEAD_DAYS
 from .models import ForecastDataExtract, ForecastDataRecord, ForecastIssuedPrediction
 from .weekly_intake import (
-    REQUIRED_FIELDS, explore_intake_history, financial_year_start, score_forecasts,
+    REQUIRED_FIELDS, explore_intake_history, financial_year, financial_year_start, score_forecasts,
 )
 
 BOOTSTRAP_BLOCK_WEEKS = 8
@@ -20,8 +23,34 @@ def _normalized_method(method: str) -> str:
     return "-".join(method.casefold().replace("_", " ").split())
 
 
+def _accuracy(pairs: list) -> dict:
+    """MAE, WAPE, bias and the share of nonzero-actual weeks within the accuracy band."""
+    score = score_forecasts(pairs)
+    nonzero = [(forecast, actual) for forecast, actual in pairs if actual]
+    within = sum(abs(forecast - actual) <= ACCURACY_BAND * abs(actual) for forecast, actual in nonzero)
+    over = sum(forecast - actual > ACCURACY_BAND * abs(actual) for forecast, actual in nonzero)
+    return {
+        "mae": score.mae if score else None,
+        "wape": score.wape if score else None,
+        "bias": score.bias if score else None,
+        "band_weeks": len(nonzero),
+        "within_band": within,
+        "within_band_percent": 100 * within / len(nonzero) if nonzero else None,
+        "over_band": over,
+        "under_band": len(nonzero) - within - over,
+        "zero_actual_weeks": len(pairs) - len(nonzero),
+    }
+
+
+def _covers_financial_year(targets: list) -> bool:
+    for year in range(financial_year(targets[0]), financial_year(targets[-1]) + 1):
+        if targets[0] <= financial_year_start(year) and targets[-1] >= financial_year_start(year + 1) - timedelta(weeks=1):
+            return True
+    return False
+
+
 def _paired_wape_interval(scored_by_method: dict) -> dict | None:
-    """Compare the named prospective cohort using paired calendar-week blocks."""
+    """Compare Combined with same-week-last-year on shared weeks using circular calendar blocks."""
     methods = {_normalized_method(method): method for method in scored_by_method}
     candidate_name = methods.get("combined")
     benchmark_name = methods.get("same-week-last-year")
@@ -54,9 +83,12 @@ def _paired_wape_interval(scored_by_method: dict) -> dict | None:
         "candidate_wape": None,
         "benchmark_wape": None,
         "difference": None,
+        "candidate": None,
+        "benchmark": None,
         "ci_low": None,
         "ci_high": None,
         "resamples": 0,
+        "acceptance": None,
         "reason": None,
     }
 
@@ -77,6 +109,8 @@ def _paired_wape_interval(scored_by_method: dict) -> dict | None:
         )
         return result
     result["issue_lead_days"] = issue_leads.pop()
+    result["candidate"] = _accuracy([(forecast, actual) for _, forecast, _, actual, _ in paired])
+    result["benchmark"] = _accuracy([(forecast, actual) for _, _, forecast, actual, _ in paired])
 
     actual_volume = sum(abs(actual) for _, _, _, actual, _ in paired)
     if not actual_volume:
@@ -92,23 +126,7 @@ def _paired_wape_interval(scored_by_method: dict) -> dict | None:
     )
 
     paired_targets = [item[0] for item in paired]
-    financial_year_covered = False
-    for year in range(paired_targets[0].year - 1, paired_targets[-1].year + 1):
-        year_start = financial_year_start(year)
-        year_end = financial_year_start(year + 1)
-        first_week_start = year_start
-        last_week_start = year_end - timedelta(weeks=1)
-        eligible_in_year = [
-            target for target in paired_targets if year_start <= target < year_end
-        ]
-        if (
-            len(eligible_in_year) >= MIN_PAIRED_WEEKS
-            and eligible_in_year[0] == first_week_start
-            and eligible_in_year[-1] == last_week_start
-        ):
-            financial_year_covered = True
-            break
-    if not financial_year_covered:
+    if len(paired) < MIN_PAIRED_WEEKS or not _covers_financial_year(paired_targets):
         result["reason"] = (
             "The interval requires at least 52 paired eligible target weeks spanning "
             "a full financial year."
@@ -124,9 +142,10 @@ def _paired_wape_interval(scored_by_method: dict) -> dict | None:
         )
         for target, candidate_forecast, benchmark_forecast, actual, _ in paired
     }
+    # Blocks wrap from the last week to the first so every week is equally likely to be drawn.
     prefix = [(0, 0, 0)]
-    for offset in range(span_weeks):
-        target = paired_targets[0] + timedelta(weeks=offset)
+    for offset in range(2 * span_weeks):
+        target = paired_targets[0] + timedelta(weeks=offset % span_weeks)
         values = by_target.get(target, (0, 0, 0))
         previous = prefix[-1]
         prefix.append(tuple(previous[index] + values[index] for index in range(3)))
@@ -137,7 +156,7 @@ def _paired_wape_interval(scored_by_method: dict) -> dict | None:
     for _ in range(BOOTSTRAP_RESAMPLES):
         candidate_total = benchmark_total = sampled_actual = 0
         for _ in range(blocks_per_sample):
-            start = rng.randrange(span_weeks - BOOTSTRAP_BLOCK_WEEKS + 1)
+            start = rng.randrange(span_weeks)
             end = start + BOOTSTRAP_BLOCK_WEEKS
             candidate_total += prefix[end][0] - prefix[start][0]
             benchmark_total += prefix[end][1] - prefix[start][1]
@@ -145,19 +164,51 @@ def _paired_wape_interval(scored_by_method: dict) -> dict | None:
         if sampled_actual:
             differences.append(100 * (candidate_total - benchmark_total) / sampled_actual)
 
-    if differences:
-        result.update(
-            ci_low=quantile(differences, 0.025),
-            ci_high=quantile(differences, 0.975),
-            resamples=len(differences),
-        )
-    else:
+    if not differences:
         result["reason"] = "Bootstrap resamples contained no usable actual volume."
+        return result
+    result.update(
+        ci_low=quantile(differences, 0.025),
+        ci_high=quantile(differences, 0.975),
+        resamples=len(differences),
+    )
+    first, second = result["candidate"], result["benchmark"]
+    checks = {
+        "wape": result["ci_high"] < 0,
+        "bias": abs(first["bias"]) <= abs(second["bias"]),
+        "within_band": (
+            first["within_band_percent"] is not None
+            and first["within_band_percent"] >= MIN_WITHIN_BAND_PERCENT
+            and first["within_band"] >= second["within_band"]
+        ),
+    }
+    result["acceptance"] = {**checks, "passed": all(checks.values())}
     return result
 
 
+def _actual_weeks(actual_extract: ForecastDataExtract) -> tuple[dict, set]:
+    rows = ForecastDataRecord.query.filter_by(
+        extract_id=actual_extract.id,
+    ).with_entities(ForecastDataRecord.data).yield_per(500)
+    history = explore_intake_history(
+        (data for (data,) in rows),
+        actual_extract.captured_at.date(),
+        period=actual_extract.order_period,
+    )
+    weeks, filled = zero_shutdown_weeks(list(history.weeks), tuple(snapshot_events()))
+    return {week.start: week for week in weeks}, set(filled)
+
+
+def _new_counts() -> dict:
+    return {"recorded": 0, "scored": 0, "pending": 0, "excluded": 0}
+
+
 def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
-    """Score only completed, observed, unflagged actual weeks from one saved extract."""
+    """Score only completed, observed or recorded-shutdown, unflagged actual weeks from one extract.
+
+    Manual entries keep the latest issue per method and target week. Cohort entries are scored
+    per issue lead, so a target forecast 7, 28 and 77 days ahead is never pooled into one score.
+    """
     entries = ForecastIssuedPrediction.query.order_by(
         ForecastIssuedPrediction.issued_at.desc(),
         ForecastIssuedPrediction.id.desc(),
@@ -170,34 +221,25 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
         if issued_at.date() >= entry.target_week_start:
             continue
         issue_lead_days = (entry.target_week_start - issued_at.date()).days
-        latest.setdefault(
-            (entry.method, entry.target_week_start), (entry, issue_lead_days),
-        )
+        key = (entry.cohort, entry.method, entry.target_week_start, issue_lead_days if entry.cohort else None)
+        latest.setdefault(key, (entry, issue_lead_days))
 
     fields_available = REQUIRED_FIELDS.issubset(actual_extract.source_settings.get("fields", ()))
-    actual_weeks = {}
-    if fields_available:
-        rows = ForecastDataRecord.query.filter_by(
-            extract_id=actual_extract.id,
-        ).with_entities(ForecastDataRecord.data).yield_per(500)
-        history = explore_intake_history(
-            (data for (data,) in rows),
-            actual_extract.captured_at.date(),
-            period=actual_extract.order_period,
-        )
-        actual_weeks = {week.start: week for week in history.weeks}
+    actual_weeks, shutdown_zero = _actual_weeks(actual_extract) if fields_available else ({}, set())
 
     details = []
-    pairs_by_method = defaultdict(list)
-    scored_by_method = defaultdict(dict)
-    counts_by_method = defaultdict(lambda: {"recorded": 0, "scored": 0, "pending": 0, "excluded": 0})
-    for (method, _), (entry, issue_lead_days) in sorted(
-        latest.items(), key=lambda item: (item[0][1], item[0][0]),
+    manual_pairs = defaultdict(list)
+    manual_counts = defaultdict(_new_counts)
+    cohort_pairs = defaultdict(list)
+    cohort_counts = defaultdict(_new_counts)
+    cohort_primary = defaultdict(lambda: defaultdict(dict))
+    for (cohort, method, target, _), (entry, issue_lead_days) in sorted(
+        latest.items(), key=lambda item: (item[0][2], item[0][0] or "", item[0][1], item[1][1]),
     ):
-        counts = counts_by_method[method]
+        group = (cohort, method, issue_lead_days) if cohort else method
+        counts = (cohort_counts if cohort else manual_counts)[group]
         counts["recorded"] += 1
-        method_scores = scored_by_method[method]
-        week = actual_weeks.get(entry.target_week_start)
+        week = actual_weeks.get(target)
         actual = None
         error = None
         if not fields_available:
@@ -218,15 +260,18 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
         else:
             actual = week.net_gbp
             error = entry.forecast_gbp - actual
-            status = "Scored"
-            counts["scored"] += 1
-            pairs_by_method[method].append((entry.forecast_gbp, actual))
-            method_scores[entry.target_week_start] = (
-                entry.forecast_gbp, actual, issue_lead_days,
+            status = (
+                "Scored: recorded shutdown with no releases (zero actual)"
+                if target.isoformat() in shutdown_zero else "Scored"
             )
+            counts["scored"] += 1
+            (cohort_pairs if cohort else manual_pairs)[group].append((entry.forecast_gbp, actual))
+            if cohort and issue_lead_days == PRIMARY_LEAD_DAYS:
+                cohort_primary[cohort][method][target] = (entry.forecast_gbp, actual, issue_lead_days)
         details.append({
+            "cohort": cohort,
             "method": method,
-            "target_week_start": entry.target_week_start,
+            "target_week_start": target,
             "forecast_gbp": entry.forecast_gbp,
             "actual_gbp": actual,
             "error_gbp": error,
@@ -238,19 +283,29 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
             "experiment_id": entry.experiment_id,
         })
 
-    summaries = []
-    for method, counts in sorted(counts_by_method.items()):
-        score = score_forecasts(pairs_by_method[method])
-        summaries.append({
-            "method": method,
-            **counts,
-            "mae": score.mae if score else None,
-            "wape": score.wape if score else None,
-            "bias": score.bias if score else None,
+    summaries = [
+        {"method": method, **counts, **_accuracy(manual_pairs[method])}
+        for method, counts in sorted(manual_counts.items())
+    ]
+    cohort_rows = defaultdict(list)
+    for (cohort, method, lead_days), counts in sorted(cohort_counts.items()):
+        cohort_rows[cohort].append({
+            "method": method, "issue_lead_days": lead_days,
+            "primary": lead_days == PRIMARY_LEAD_DAYS,
+            **counts, **_accuracy(cohort_pairs[(cohort, method, lead_days)]),
         })
+    cohorts = [
+        {
+            "name": cohort,
+            "rows": rows,
+            "paired_comparison": _paired_wape_interval(cohort_primary.get(cohort, {}))
+            if {"Combined", "same-week-last-year"} <= {row["method"] for row in rows} else None,
+        }
+        for cohort, rows in sorted(cohort_rows.items())
+    ]
     return {
         "entries": details,
         "summaries": summaries,
-        "paired_comparison": _paired_wape_interval(scored_by_method),
+        "cohorts": cohorts,
         "fields_available": fields_available,
     }

@@ -727,18 +727,20 @@ def test_ai_workflow_distinguishes_available_tools_from_planned_stages(
     assert response.status_code == 200
     html = response.get_data(as_text=True)
     for text in (
-        "Next action",
-        "Your workflow",
-        "Prepare data",
+        "Data &amp; checks",
         "Explore intake",
-        "Compare models",
-        "Manage product categories",
-        "Monitor forecasts",
-        "Further planned work",
+        "Business calendar",
+        "Forecast",
+        "Monitoring",
+        "Archive",
+        "Model research",
+        "Product categories",
+        "Issued forecast history",
     ):
         assert text in html
     assert 'href="' + PAGE + '"' in html
     assert 'href="/ai-tools/forecasts/issued"' in html
+    assert 'href="/ai-tools/forecast"' in html
     forecast_log = client.get("/ai-tools/workflow/forecasts")
     assert forecast_log.status_code == 302
     assert forecast_log.headers["Location"].endswith("/ai-tools/forecasts/issued")
@@ -749,7 +751,7 @@ def test_ai_workflow_distinguishes_available_tools_from_planned_stages(
     experiment = client.get("/ai-tools/workflow/experiments")
     assert experiment.status_code == 200
     assert "Development evidence only" in experiment.get_data(as_text=True)
-    assert "Prepare data" in experiment.get_data(as_text=True)
+    assert "Saved data &amp; checks" in experiment.get_data(as_text=True)
     assert client.get("/ai-tools/workflow/unknown").status_code == 404
 
 

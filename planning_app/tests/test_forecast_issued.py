@@ -1,5 +1,5 @@
 import runpy
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
@@ -8,7 +8,11 @@ import pytest
 from app.auth.models import AuditLog
 from app.core.exceptions import ValidationError
 from app.forecasting.data_quality import delete_unreviewed_extract
+from app.forecasting.forecast_cohort import (
+    COHORT_NAME, FROZEN_SETTINGS, VARIABLE_SETTINGS, cohort_settings, issue_cohort, start_cohort_run,
+)
 from app.forecasting.models import ForecastDataExtract, ForecastExperiment, ForecastIssuedPrediction
+from app.forecasting.tuning_config import RollingSettings
 from app.forecasting.weekly_intake import REQUIRED_FIELDS
 from .conftest import login
 
@@ -156,3 +160,136 @@ def test_issued_forecast_migration_round_trip():
             assert "forecast_issued_predictions" in sa.inspect(conn).get_table_names()
             migration["downgrade"]()
             assert "forecast_issued_predictions" not in sa.inspect(conn).get_table_names()
+
+
+def test_issued_forecast_cohort_migration_round_trip():
+    versions = Path(__file__).parents[1] / "migrations" / "versions"
+    create = runpy.run_path(str(versions / "dfa94d37bc16_add_issued_forecast_log.py"))
+    cohort = runpy.run_path(str(versions / "b83e5d1c2a47_add_issued_forecast_cohort.py"))
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    engine = sa.create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(sa.text("CREATE TABLE users (id INTEGER PRIMARY KEY)"))
+        conn.execute(sa.text("CREATE TABLE forecast_data_extracts (id INTEGER PRIMARY KEY)"))
+        conn.execute(sa.text("CREATE TABLE forecast_experiments (id INTEGER PRIMARY KEY)"))
+        with Operations.context(MigrationContext.configure(conn)):
+            create["upgrade"]()
+            cohort["upgrade"]()
+            columns = {column["name"] for column in sa.inspect(conn).get_columns("forecast_issued_predictions")}
+            assert "cohort" in columns
+            cohort["downgrade"]()
+            columns = {column["name"] for column in sa.inspect(conn).get_columns("forecast_issued_predictions")}
+            assert "cohort" not in columns
+
+
+ISSUE_DAY = datetime(2026, 12, 7, 10, tzinfo=timezone.utc)
+
+
+def cohort_run(db_session, *, captured_at=datetime(2026, 12, 7, 7, tzinfo=timezone.utc), **changes):
+    extract = ForecastDataExtract(
+        captured_at=captured_at, source="bskyVA05v1",
+        rules_version="test", row_count=1, content_hash="d" * 64,
+        source_settings={
+            "capture_environment": "testing", "fields": list(REQUIRED_FIELDS),
+            "order_date_from": "2021-01-01", "order_date_to": captured_at.date().isoformat(),
+        },
+        summary={"rules": {}, "counts": {}, "flagged_rows": 0},
+    )
+    db_session.add(extract)
+    db_session.flush()
+    first_week = captured_at.date() - timedelta(days=captured_at.weekday())
+    settings = {**cohort_settings(extract), **changes}
+    run = ForecastExperiment(
+        extract_id=extract.id, extract_hash=extract.content_hash,
+        requested_at=captured_at, finished_at=captured_at, status="completed", kind="tuning",
+        display_summary={"settings": settings},
+        result={
+            "kind": "tuning", "schema": "rolling-v1", "event_types": [], "settings": settings,
+            "forecasts": [
+                {
+                    "week_start": (first_week + timedelta(weeks=offset)).isoformat(),
+                    "predictions": {
+                        "combined": str(250000 + offset * 1000.555), "seasonal_naive": "240000.004",
+                        "regression": "1",
+                    },
+                }
+                for offset in range(12)
+            ],
+        },
+    )
+    db_session.add(run)
+    db_session.commit()
+    return extract, run
+
+
+def test_cohort_settings_round_trip_through_the_rolling_parser(db_session):
+    extract, _ = cohort_run(db_session)
+
+    parsed = RollingSettings.parse(cohort_settings(extract)).as_dict()
+
+    assert {key: value for key, value in parsed.items() if key not in VARIABLE_SETTINGS} == FROZEN_SETTINGS
+    assert parsed["evaluation_end"] == "2026-12-06"
+
+
+def test_issue_cohort_records_both_methods_for_future_weeks_once_per_monday(db_session, planner_user):
+    extract, run = cohort_run(db_session)
+
+    entries = issue_cohort(run.id, planner_user.id, now=ISSUE_DAY)
+
+    assert len(entries) == 22
+    assert {entry.method for entry in entries} == {"Combined", "same-week-last-year"}
+    assert {entry.cohort for entry in entries} == {COHORT_NAME}
+    assert {entry.experiment_id for entry in entries} == {run.id}
+    leads = sorted({(entry.target_week_start - ISSUE_DAY.date()).days for entry in entries})
+    assert leads == list(range(7, 78, 7))
+    first = next(entry for entry in entries if entry.method == "Combined" and entry.target_week_start == date(2026, 12, 14))
+    assert first.forecast_gbp == Decimal("251000.56")
+    assert AuditLog.query.filter_by(action="forecast_cohort_issued").count() == 1
+    with pytest.raises(ValidationError, match="already been issued today"):
+        issue_cohort(run.id, planner_user.id, now=ISSUE_DAY + timedelta(hours=2))
+    assert ForecastIssuedPrediction.query.count() == 22
+
+
+@pytest.mark.parametrize(
+    ("changes", "now", "message"),
+    [
+        ({}, ISSUE_DAY + timedelta(days=1), "Mondays only"),
+        ({"horizon": 13}, ISSUE_DAY, "differ from the frozen"),
+        ({"planned_growth": 10.0}, ISSUE_DAY, "differ from the frozen"),
+        ({"evaluation_end": "2026-11-29"}, ISSUE_DAY, "last completed week"),
+        ({}, ISSUE_DAY + timedelta(days=7), "Capture the extract on the issue day"),
+    ],
+)
+def test_issue_cohort_rejects_runs_outside_the_frozen_protocol(
+    db_session, planner_user, changes, now, message,
+):
+    _, run = cohort_run(db_session, **changes)
+
+    with pytest.raises(ValidationError, match=message):
+        issue_cohort(run.id, planner_user.id, now=now)
+    assert ForecastIssuedPrediction.query.count() == 0
+
+
+def test_issue_cohort_and_cohort_runs_require_the_latest_extract(db_session, planner_user):
+    extract, run = cohort_run(db_session)
+    saved_extract(db_session)
+
+    with pytest.raises(ValidationError, match="latest saved extract"):
+        issue_cohort(run.id, planner_user.id, now=ISSUE_DAY)
+    with pytest.raises(ValidationError, match="latest saved extract"):
+        start_cohort_run(extract.id, extract.capture_identity, planner_user.id)
+
+
+def test_issued_log_lists_frozen_runs_with_issue_action(db_session, client, planner_user):
+    extract, run = cohort_run(db_session)
+    _, changed = cohort_run(db_session, horizon=13)
+
+    login(client, planner_user.email, "Planner!Pass1234")
+    html = client.get(f"/ai-tools/forecasts/issued?extract_id={extract.id}").get_data(as_text=True)
+
+    assert f"Frozen cohort {COHORT_NAME}" in html
+    assert f"Issue cohort from run {run.id}" in html
+    assert f"Issue cohort from run {changed.id}" not in html

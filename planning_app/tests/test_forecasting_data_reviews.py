@@ -2787,20 +2787,22 @@ def test_ai_tools_workflow_header_tracks_stage_and_preserves_extract(
     saved = f"{PAGE}/extracts/{extract.id}"
     eda = f"/ai-tools/eda/{extract.id}"
     for path, current, has_context in (
-        ("/ai-tools/dashboard", "Overview", True),
-        (PAGE, "Prepare data", False),
+        ("/ai-tools/dashboard", "Overview", False),
+        ("/ai-tools/forecast", "4. Forecast", True),
+        ("/ai-tools/business-events", "3. Business calendar", False),
+        (PAGE, "1. Data &amp; checks", False),
         ("/ai-tools/models", "Product categories", False),
-        (saved, "Prepare data", True),
-        (saved + "/history", "Prepare data", True),
-        (eda, "Explore intake", True),
-        (saved + "/weekly-intake", "Explore intake", True),
-        (saved + "/distribution", "Explore intake", True),
-        (saved + "/weeks/1", "Explore intake", True),
-        (saved + "/time-patterns", "Explore intake", True),
-        (saved + "/features", "Explore intake", True),
-        (f"/ai-tools/workflow/experiments?extract_id={extract.id}", "Compare models", True),
-        (f"/ai-tools/forecasts/issued?extract_id={extract.id}", None, True),
-        (f"/ai-tools/forecasts/monitoring?actual_extract_id={extract.id}", None, True),
+        (saved, "1. Data &amp; checks", True),
+        (saved + "/history", "1. Data &amp; checks", True),
+        (eda, "2. Explore intake", True),
+        (saved + "/weekly-intake", "2. Explore intake", True),
+        (saved + "/distribution", "2. Explore intake", True),
+        (saved + "/weeks/1", "2. Explore intake", True),
+        (saved + "/time-patterns", "2. Explore intake", True),
+        (saved + "/features", "2. Explore intake", True),
+        (f"/ai-tools/workflow/experiments?extract_id={extract.id}", "Model research", True),
+        (f"/ai-tools/forecasts/issued?extract_id={extract.id}", "Issued forecast history", True),
+        (f"/ai-tools/forecasts/monitoring?actual_extract_id={extract.id}", "5. Monitoring", True),
     ):
         response = client.get(path)
         assert response.status_code == 200
@@ -2814,8 +2816,8 @@ def test_ai_tools_workflow_header_tracks_stage_and_preserves_extract(
         assert html.count('aria-label="Breadcrumb"') == 1
         assert 'aria-current="step"' not in html
         mobile_menu = html.split('aria-label="AI Tools navigation">', 1)[1].split("</nav>", 1)[0]
-        assert "Prepare data" in mobile_menu and "Compare models" in mobile_menu
-        assert "Forecasts" in mobile_menu
+        assert "Data &amp; checks" in mobile_menu and "Model research" in mobile_menu
+        assert "4. Forecast" in mobile_menu
         assert "Monitoring" in mobile_menu
         if has_context:
             assert 'aria-label="Selected data"' in html
@@ -2825,41 +2827,28 @@ def test_ai_tools_workflow_header_tracks_stage_and_preserves_extract(
             assert f'href="{saved}"' in mobile_menu and f'href="{eda}"' in mobile_menu
 
 
-def test_overview_recommends_evidence_follow_up_and_keeps_selected_extract(
+def test_overview_steps_use_latest_extract_and_link_outstanding_findings(
     db_session, client, planner_user,
 ):
     add_source(db_session, release_qty=None)
+    older = save_va05_extract(planner_user.id)
     extract = save_va05_extract(planner_user.id)
-    newer = save_va05_extract(planner_user.id)
-    record = ForecastDataRecord.query.filter_by(extract_id=extract.id).first()
     login(client, planner_user.email, "Planner!Pass1234")
-    path = f"/ai-tools/dashboard?extract_id={extract.id}"
-    html = client.get(path).get_data(as_text=True)
-    assert "Review outstanding findings" in html
+    html = client.get(f"/ai-tools/dashboard?extract_id={older.id}").get_data(as_text=True)
+    assert f"<strong>{extract.reference}</strong>" in html
     assert f'href="{PAGE}/extracts/{extract.id}?scope=unreviewed#saved-records"' in html
-    assert f"<strong>{newer.reference}</strong>" not in html
-
-    assert client.get(
-        f"/ai-tools/workflow/forecasts?extract_id={extract.id}",
-    ).status_code == 302
-    save_data_decision(
-        record.id, "source_correction", "Correct at source.", planner_user.id,
-        capture_identity=extract.capture_identity,
-    )
-    html = client.get(path).get_data(as_text=True)
-    assert "Follow up findings" in html
-    assert "scope=source_correction#saved-records" in html
-
-    save_data_decision(
-        record.id, "accepted", "Evidence recorded.", planner_user.id,
-        capture_identity=extract.capture_identity,
-    )
-    html = client.get(path).get_data(as_text=True)
-    assert "Completed reviews do not certify the data" in html
+    assert "1 findings not reviewed" in html
     assert f'href="/ai-tools/eda/{extract.id}"' in html
-    assert client.get("/ai-tools/dashboard?extract_id=999").status_code == 404
-    assert client.get("/ai-tools/workflow/forecasts?extract_id=999").status_code == 404
 
+    for record in ForecastDataRecord.query.filter_by(extract_id=extract.id, has_findings=True):
+        save_data_decision(
+            record.id, "accepted", "Evidence recorded.", planner_user.id,
+            capture_identity=extract.capture_identity,
+        )
+    html = client.get("/ai-tools/dashboard").get_data(as_text=True)
+    assert "0 findings not reviewed" in html
+    assert f'href="{PAGE}/extracts/{extract.id}"' in html
+    assert client.get("/ai-tools/workflow/forecasts?extract_id=999").status_code == 404
 
 def test_bulk_finding_outcome_across_pages_drives_correction_export(
     db_session, client, planner_user, viewer_user,

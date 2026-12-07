@@ -3,68 +3,46 @@
 {% block tool_page_header %}
 <header class="mb-4">
   <h1 class="h3 mb-1">AI Tools</h1>
-  <p class="text-muted mb-0">Understand order intake and compare forecasting approaches.</p>
+  <p class="text-muted mb-0">Forecast company weekly net GBP for the next 12 weeks. Work through the steps in order.</p>
 </header>
 {% endblock %}
 
 {% block content %}
 <div class="container-fluid pb-4">
-  <section class="card border-primary mb-4" aria-labelledby="next-action">
-    <div class="card-body p-4">
-      <h2 class="h5" id="next-action">Next action</h2>
-      {% if not extract %}
-      <p>Save a VA05 extract to start reviewing order intake.</p>
-      <a class="btn btn-primary" href="{{ url_for('forecasting.data_readiness', _anchor='saved-extracts') }}">Prepare data</a>
-      {% elif unreviewed %}
-      <p><strong>{{ '{:,}'.format(unreviewed) }} rows still need a review.</strong> Start with the outstanding findings in {{ extract.reference }}.</p>
-      <a class="btn btn-primary" href="{{ url_for('forecasting.data_extract', extract_id=extract.id, scope='unreviewed', _anchor='saved-records') }}">Review outstanding findings</a>
-      {% elif review_counts.get('source_correction', 0) or review_counts.get('investigate', 0) %}
-      <p>Follow up the investigation and source-correction outcomes before drawing conclusions from this data.</p>
-      <a class="btn btn-primary" href="{{ url_for('forecasting.data_extract', extract_id=extract.id, scope='source_correction' if review_counts.get('source_correction', 0) else 'investigate', _anchor='saved-records') }}">Follow up findings</a>
-      {% else %}
-      <p>Check coverage and weekly patterns in {{ extract.reference }}. Completed reviews do not certify the data for forecasting.</p>
-      <a class="btn btn-primary" href="{{ url_for('forecasting.eda', extract_id=extract.id) }}">Explore intake</a>
-      {% endif %}
-    </div>
-  </section>
-
-  {% if extract %}
-  <section class="row g-3 mb-4" aria-label="Data review summary">
-    {% for label, count in [('Saved rows', extract.row_count), ('Not reviewed', unreviewed), ('Needs investigation', review_counts.get('investigate', 0)), ('Source correction required', review_counts.get('source_correction', 0))] %}
-    <div class="col-6 col-xl-3"><div class="card h-100"><div class="card-body">
-      <div class="text-muted small">{{ label }}</div>
-      <div class="h3 mb-0">{{ '{:,}'.format(count) }}</div>
-    </div></div></div>
+  {% set steps = [
+    ('Data & checks', 'Save the latest order data and review its findings.',
+      (extract.reference ~ ' saved ' ~ (extract.captured_at.date() | uk_date) ~ ' · ' ~ '{:,}'.format(unreviewed) ~ ' findings not reviewed') if extract else 'No data saved',
+      url_for('forecasting.data_extract', extract_id=extract.id, scope='unreviewed', _anchor='saved-records') if extract and unreviewed
+      else url_for('forecasting.data_extract', extract_id=extract.id) if extract else url_for('forecasting.data_readiness')),
+    ('Explore intake', 'Check weekly value, unusual weeks and seasonality.',
+      none, url_for('forecasting.eda', extract_id=extract.id if extract else none)),
+    ('Business calendar', 'Record company shutdowns. Forecasts are zero in shutdown weeks.',
+      ('Next shutdown starts ' ~ (next_shutdown | uk_date)) if next_shutdown else 'No upcoming shutdown recorded',
+      url_for('forecasting.business_events')),
+    ('Forecast', 'Compare the models, then issue the next 12 weeks.',
+      ('Issued from ' ~ extract.reference) if issued else 'Not issued from the latest data',
+      url_for('forecasting.weekly_forecast')),
+    ('Monitoring', 'Score issued forecasts as actual weeks complete.',
+      ('Last issued ' ~ (last_issue.issued_at.date() | uk_date)) if last_issue else 'Nothing issued yet',
+      url_for('forecasting.forecast_monitoring')),
+  ] %}
+  <ol class="list-unstyled row row-cols-1 row-cols-md-2 row-cols-xl-3 g-3 mb-4" aria-label="Forecasting steps">
+    {% for name, task, status, href in steps %}
+    <li class="col"><a href="{{ href }}" class="card ai-nav-card h-100 text-decoration-none"><div class="card-body">
+      <h2 class="h5"><span class="text-muted">{{ loop.index }}.</span> {{ name }}</h2>
+      <p class="small mb-1">{{ task }}</p>
+      {% if status %}<p class="small text-muted mb-0">{{ status }}</p>{% endif %}
+    </div></a></li>
     {% endfor %}
-  </section>
-  {% endif %}
-
-  <section aria-labelledby="ai-workflow" class="mb-4">
-    <h2 id="ai-workflow" class="h5 mb-3">Your workflow</h2>
-    {% set stages = [
-      ('Prepare data', 'Save data, check coverage and review findings.', url_for('forecasting.data_extract', extract_id=extract.id) if extract else url_for('forecasting.data_readiness'), 'Review data' if extract else 'Get started'),
-      ('Explore intake', 'Understand weekly value, customer mix and unusual weeks.', url_for('forecasting.eda', extract_id=extract.id if extract else none), 'Explore intake'),
-      ('Compare models', 'Compare accuracy and inspect forecast errors. Development only.', url_for('forecasting.workflow_todo', stage='experiments', extract_id=extract.id if extract else none), 'Compare models'),
-      ('Issued forecasts', 'Timestamp candidate forecasts before target weeks occur.', url_for('forecasting.issued_forecasts', extract_id=extract.id if extract else none), 'Record forecasts'),
-      ('Monitor forecasts', 'Compare issued values with later usable actuals.', url_for('forecasting.forecast_monitoring', actual_extract_id=extract.id if extract else none), 'Review outcomes')
-    ] %}
-    <ol class="row row-cols-1 row-cols-md-2 row-cols-xl-5 g-3 list-unstyled">
-      {% for name, description, href, action in stages %}
-      <li class="col"><a href="{{ href }}" class="card ai-nav-card h-100 text-decoration-none"><div class="card-body d-flex flex-column">
-        <span class="text-muted small mb-2">Step {{ loop.index }}</span>
-        <h3 class="h5">{{ name }}</h3>
-        <p class="small text-muted">{{ description }}</p>
-        <span class="text-primary mt-auto">{{ action }} <i class="bi bi-arrow-right" aria-hidden="true"></i></span>
-      </div></a></li>
-      {% endfor %}
-    </ol>
-  </section>
-
-  <a class="d-inline-block mb-4" href="{{ url_for('forecasting.model_classifications') }}">Manage product categories <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+  </ol>
   <details class="card">
-    <summary class="card-header">Further planned work</summary>
+    <summary class="card-header">Archive</summary>
     <div class="card-body">
-      <p class="small text-muted mb-0">Forecast generation remains manual; automated forecasting, prediction intervals, exports and shipped-output forecasting are still planned.</p>
+      <ul class="mb-0">
+        <li><a href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id if extract else none) }}">Model research</a></li>
+        <li><a href="{{ url_for('forecasting.issued_forecasts') }}">Issued forecast history</a></li>
+        <li><a href="{{ url_for('forecasting.model_classifications') }}">Product categories</a></li>
+      </ul>
     </div>
   </details>
 </div>
