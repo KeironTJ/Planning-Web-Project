@@ -1,10 +1,133 @@
 """Compare the latest prospectively issued forecasts with saved actual weeks."""
 
 from collections import defaultdict
-from datetime import timezone
+from datetime import timedelta, timezone
+import math
+import random
 
+from .evaluation_diagnostics import quantile
 from .models import ForecastDataExtract, ForecastDataRecord, ForecastIssuedPrediction
-from .weekly_intake import REQUIRED_FIELDS, explore_intake_history, score_forecasts
+from .weekly_intake import (
+    REQUIRED_FIELDS, explore_intake_history, financial_year_start, score_forecasts,
+)
+
+BOOTSTRAP_BLOCK_WEEKS = 8
+BOOTSTRAP_RESAMPLES = 2000
+MIN_PAIRED_WEEKS = 52
+
+
+def _normalized_method(method: str) -> str:
+    return "-".join(method.casefold().replace("_", " ").split())
+
+
+def _paired_wape_interval(scored_by_method: dict) -> dict | None:
+    """Compare the named prospective cohort using paired calendar-week blocks."""
+    methods = {_normalized_method(method): method for method in scored_by_method}
+    candidate_name = methods.get("combined")
+    benchmark_name = methods.get("same-week-last-year")
+    if candidate_name is None or benchmark_name is None:
+        return None
+
+    candidate = scored_by_method[candidate_name]
+    benchmark = scored_by_method[benchmark_name]
+    paired_targets = sorted(candidate.keys() & benchmark.keys())
+    paired = [
+        (target, candidate[target][0], benchmark[target][0], candidate[target][1])
+        for target in paired_targets
+    ]
+    result = {
+        "candidate_method": candidate_name,
+        "benchmark_method": benchmark_name,
+        "paired_weeks": len(paired),
+        "candidate_wape": None,
+        "benchmark_wape": None,
+        "difference": None,
+        "ci_low": None,
+        "ci_high": None,
+        "resamples": 0,
+        "reason": None,
+    }
+
+    if not paired:
+        result["reason"] = "No identical eligible target weeks are available."
+        return result
+
+    actual_volume = sum(abs(actual) for _, _, _, actual in paired)
+    if not actual_volume:
+        result["reason"] = "Paired weeks have no positive actual GBP volume."
+        return result
+
+    candidate_error = sum(abs(forecast - actual) for _, forecast, _, actual in paired)
+    benchmark_error = sum(abs(forecast - actual) for _, _, forecast, actual in paired)
+    result.update(
+        candidate_wape=100 * candidate_error / actual_volume,
+        benchmark_wape=100 * benchmark_error / actual_volume,
+        difference=100 * (candidate_error - benchmark_error) / actual_volume,
+    )
+
+    paired_targets = [item[0] for item in paired]
+    financial_year_covered = False
+    for year in range(paired_targets[0].year - 1, paired_targets[-1].year + 1):
+        year_start = financial_year_start(year)
+        year_end = financial_year_start(year + 1)
+        first_week_start = year_start
+        last_week_start = year_end - timedelta(weeks=1)
+        eligible_in_year = [
+            target for target in paired_targets if year_start <= target < year_end
+        ]
+        if (
+            len(eligible_in_year) >= MIN_PAIRED_WEEKS
+            and eligible_in_year[0] == first_week_start
+            and eligible_in_year[-1] == last_week_start
+        ):
+            financial_year_covered = True
+            break
+    if not financial_year_covered:
+        result["reason"] = (
+            "The interval requires at least 52 paired eligible target weeks spanning "
+            "a full financial year."
+        )
+        return result
+
+    span_weeks = (paired_targets[-1] - paired_targets[0]).days // 7 + 1
+    by_target = {
+        target: (
+            float(abs(candidate_forecast - actual)),
+            float(abs(benchmark_forecast - actual)),
+            float(abs(actual)),
+        )
+        for target, candidate_forecast, benchmark_forecast, actual in paired
+    }
+    prefix = [(0, 0, 0)]
+    for offset in range(span_weeks):
+        target = paired_targets[0] + timedelta(weeks=offset)
+        values = by_target.get(target, (0, 0, 0))
+        previous = prefix[-1]
+        prefix.append(tuple(previous[index] + values[index] for index in range(3)))
+
+    blocks_per_sample = math.ceil(span_weeks / BOOTSTRAP_BLOCK_WEEKS)
+    rng = random.Random(42)
+    differences = []
+    for _ in range(BOOTSTRAP_RESAMPLES):
+        candidate_total = benchmark_total = sampled_actual = 0
+        for _ in range(blocks_per_sample):
+            start = rng.randrange(span_weeks - BOOTSTRAP_BLOCK_WEEKS + 1)
+            end = start + BOOTSTRAP_BLOCK_WEEKS
+            candidate_total += prefix[end][0] - prefix[start][0]
+            benchmark_total += prefix[end][1] - prefix[start][1]
+            sampled_actual += prefix[end][2] - prefix[start][2]
+        if sampled_actual:
+            differences.append(100 * (candidate_total - benchmark_total) / sampled_actual)
+
+    if differences:
+        result.update(
+            ci_low=quantile(differences, 0.025),
+            ci_high=quantile(differences, 0.975),
+            resamples=len(differences),
+        )
+    else:
+        result["reason"] = "Bootstrap resamples contained no usable actual volume."
+    return result
 
 
 def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
@@ -37,12 +160,14 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
 
     details = []
     pairs_by_method = defaultdict(list)
+    scored_by_method = defaultdict(dict)
     counts_by_method = defaultdict(lambda: {"recorded": 0, "scored": 0, "pending": 0, "excluded": 0})
     for (method, _), entry in sorted(
         latest.items(), key=lambda item: (item[0][1], item[0][0]),
     ):
         counts = counts_by_method[method]
         counts["recorded"] += 1
+        method_scores = scored_by_method[method]
         week = actual_weeks.get(entry.target_week_start)
         actual = None
         error = None
@@ -67,6 +192,7 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
             status = "Scored"
             counts["scored"] += 1
             pairs_by_method[method].append((entry.forecast_gbp, actual))
+            method_scores[entry.target_week_start] = (entry.forecast_gbp, actual)
         details.append({
             "method": method,
             "target_week_start": entry.target_week_start,
@@ -93,5 +219,6 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
     return {
         "entries": details,
         "summaries": summaries,
+        "paired_comparison": _paired_wape_interval(scored_by_method),
         "fields_available": fields_available,
     }

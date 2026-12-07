@@ -1254,8 +1254,9 @@ has not passed; retain the benchmark and report the result as inconclusive or
 a guardrail failure.
 
 This is a proposed evaluation rule, not approval to use Combined operationally.
-Project 1's decision horizon and business tolerance for forecast error are not
-yet agreed, and prospective monitoring does not yet calculate the paired
-bootstrap interval. Freeze those business choices and add the interval to
-monitoring before starting the cohort. The separate four-week planning
-candidate needs its own aggregation and acceptance protocol.
+Prospective monitoring now calculates the paired interval for the exact method
+labels `Combined` and `same-week-last-year`, once there are at least 52 shared
+eligible target weeks spanning a full financial year. Project 1's decision
+horizon and business tolerance for forecast error are not yet agreed. Freeze
+those business choices before starting the cohort. The separate four-week
+planning candidate needs its own aggregation and acceptance protocol.

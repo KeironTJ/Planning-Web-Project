@@ -1,11 +1,62 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
+from app.forecasting.forecast_monitoring import _paired_wape_interval
 from app.forecasting.models import (
     ForecastDataExtract, ForecastDataRecord, ForecastIssuedPrediction,
 )
-from app.forecasting.weekly_intake import REQUIRED_FIELDS
+from app.forecasting.weekly_intake import REQUIRED_FIELDS, financial_year_start
 from .conftest import login
+
+
+def test_paired_wape_interval_is_deterministic_and_uses_shared_weeks_only():
+    start = financial_year_start(2027)
+    end = financial_year_start(2028)
+    first_week = start
+    last_week = end - timedelta(weeks=1)
+    weeks = (last_week - first_week).days // 7 + 1
+    combined = {}
+    benchmark = {}
+    for offset in range(weeks):
+        target = first_week + timedelta(weeks=offset)
+        actual = Decimal(1000 + offset * 10)
+        combined[target] = (actual + Decimal(30 + offset % 5), actual)
+        benchmark[target] = (actual + Decimal(100 + offset % 7), actual)
+    benchmark[end] = (Decimal("1200"), Decimal("1100"))
+    methods = {
+        "Combined": combined,
+        "same-week-last-year": benchmark,
+    }
+
+    interval = _paired_wape_interval(methods)
+    assert interval == _paired_wape_interval(methods)
+    assert interval["paired_weeks"] == weeks
+    assert interval["resamples"] == 2000
+    assert interval["ci_high"] < 0
+
+
+def test_paired_wape_interval_waits_for_full_financial_year():
+    start = financial_year_start(2027)
+    end = financial_year_start(2028)
+    first_week = start
+    last_week = end - timedelta(weeks=1)
+    weeks = (last_week - first_week).days // 7 + 1
+    combined = {}
+    benchmark = {}
+    for offset in range(1, weeks + 1):
+        target = first_week + timedelta(weeks=offset)
+        actual = Decimal("1000")
+        combined[target] = (actual + Decimal("50"), actual)
+        benchmark[target] = (actual + Decimal("100"), actual)
+
+    interval = _paired_wape_interval({
+        "Combined": combined,
+        "same-week-last-year": benchmark,
+    })
+
+    assert interval["paired_weeks"] == weeks
+    assert interval["ci_low"] is None
+    assert "full financial year" in interval["reason"]
 
 
 def actual_extract(db_session):
@@ -76,6 +127,10 @@ def test_monitoring_uses_latest_issue_and_scores_only_usable_complete_actuals(
         issued_at="2026-12-06T12:00:00",
     )
     add_issue(
+        db_session, method="same-week-last-year", target="2027-01-04", amount="105000",
+        issued_at="2026-12-06T12:00:00",
+    )
+    add_issue(
         db_session, method="Flagged", target="2027-01-18", amount="100000",
         issued_at="2026-12-06T12:00:00",
     )
@@ -101,6 +156,8 @@ def test_monitoring_uses_latest_issue_and_scores_only_usable_complete_actuals(
     assert "Quality-flagged week; excluded from scores" in html
     assert "Target week is incomplete at extract capture" in html
     assert "No actual week in selected extract" in html
+    assert "Paired prospective comparison" in html
+    assert "requires at least 52 paired eligible target weeks" in html
     assert "90,000.00" not in html
     assert extract.content_hash in html
 

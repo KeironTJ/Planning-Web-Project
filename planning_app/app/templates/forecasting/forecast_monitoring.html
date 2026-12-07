@@ -51,6 +51,20 @@
     </table></div>
   </div></section>
   {% endif %}
+  {% if monitoring.paired_comparison %}
+  {% set comparison = monitoring.paired_comparison %}
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">Paired prospective comparison</h2>
+    <p class="small text-muted">Compares only shared eligible target weeks for the exact method labels <strong>{{ comparison.candidate_method }}</strong> and <strong>{{ comparison.benchmark_method }}</strong>. The 95% interval resamples 8-week calendar blocks 2,000 times with a fixed seed; a negative WAPE difference favors Combined. It is descriptive evidence, not operational approval.</p>
+    <p class="mb-1"><strong>Paired eligible weeks:</strong> {{ comparison.paired_weeks }}</p>
+    {% if comparison.ci_low is not none %}
+    <p class="mb-1"><strong>Combined WAPE:</strong> {{ '{:.2f}%'.format(comparison.candidate_wape) }} · <strong>Same-week-last-year WAPE:</strong> {{ '{:.2f}%'.format(comparison.benchmark_wape) }}</p>
+    <p class="mb-0"><strong>WAPE difference (Combined − benchmark):</strong> {{ '{:+.2f}'.format(comparison.difference) }} percentage points · <strong>95% paired block-bootstrap interval:</strong> [{{ '{:+.2f}'.format(comparison.ci_low) }}, {{ '{:+.2f}'.format(comparison.ci_high) }}]</p>
+    {% elif comparison.reason %}
+    <p class="mb-0 text-muted">{{ comparison.reason }}</p>
+    {% endif %}
+  </div></section>
+  {% endif %}
   <section class="card"><div class="card-body">
     <h2 class="h5">Latest issued forecast per method and target</h2>
     <p class="small text-muted">Earlier re-issues remain in the issued forecast log. Monitoring scores only the latest entry for each method/week; no model is automatically selected or promoted.</p>

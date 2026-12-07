@@ -48,9 +48,11 @@ manual, append-only register for candidate weekly GBP values. It stores the
 issue timestamp, source-extract hash and optional rolling-run reference; it
 does not generate forecasts or approve a candidate. Monitoring matches those
 entries to completed, usable weeks in a selected saved extract; incomplete,
-missing and quality-flagged weeks are not scored. Automated forecasts and
-prospective forecast uncertainty intervals remain future work. After applying
-the forecast-summary migration, run
+missing and quality-flagged weeks are not scored. Automated forecast generation
+remains future work. Prospective monitoring provides a paired 8-week
+block-bootstrap interval for the exact `Combined` and `same-week-last-year`
+method labels after at least 52 shared eligible weeks spanning a financial
+year. After applying the forecast-summary migration, run
 `python manage.py cache-forecast-run-summaries --dry-run` to count existing
 completed runs that need a compact display cache, then run the command without
 `--dry-run` to backfill it. This adds derived summaries without changing saved
@@ -62,8 +64,7 @@ compares Combined with same-week-last-year; it does not include the separate
 four-week planning candidate or other model variants. See the
 [prospective evaluation protocol](approach.md#prospective-evaluation-proposed-first-test-contract).
 This proposal is not operational approval, and no new issue should enter that
-cohort until the decision horizon is agreed and monitoring can calculate the
-paired accuracy interval.
+cohort until the decision horizon and business error tolerance are agreed.
 
 The browser will support:
 

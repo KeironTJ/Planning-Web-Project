@@ -9,7 +9,7 @@
 {% block content %}
 <div class="container-fluid pb-4">
   <div class="alert alert-warning">
-    This is a manual, timestamped issue register. It does not generate forecasts or change planning. Record candidate values before their target week starts; monitoring against actuals is not yet available.
+    This is a manual, timestamped issue register. It does not generate forecasts or change planning. Record candidate values before their target week starts; monitoring scores them against a selected saved actuals extract.
   </div>
   {% if extracts %}
   <form method="get" class="d-flex flex-wrap align-items-end gap-2 mb-3">
@@ -30,7 +30,7 @@
   {% if can_manage %}
   <section class="card mb-3"><div class="card-body">
     <h2 class="h5">Record a forecast</h2>
-    <p class="small text-muted">Each entry is retained as entered. A correction or later re-issue creates another timestamped record; it does not overwrite the earlier value.</p>
+    <p class="small text-muted">Each entry is retained as entered. A correction or later re-issue creates another timestamped record; it does not overwrite the earlier value. For the proposed paired comparison, use the exact method labels <code>Combined</code> and <code>same-week-last-year</code>.</p>
     <form method="post" action="{{ url_for('forecasting.issued_forecast_add', extract_id=extract.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">
