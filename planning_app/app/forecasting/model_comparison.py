@@ -339,14 +339,15 @@ def cached_compare(extract: ForecastDataExtract, run: bool = True) -> dict | Non
 
 
 def future_weeks(series: list[Week], events=None, after: date | None = None) -> list[Week]:
-    """Weeks after the series up to 12 weeks beyond the first Monday after `after`.
+    """Weeks after the series up to 12 weeks from the first Monday on or after `after`.
 
-    Weeks already started at issue are included so date-based models can be fitted, but are not issued.
+    A Monday issue therefore starts with that week, whose orders are not yet in the completed-week
+    series. Weeks already started at issue are included so date-based models can be fitted, but are not issued.
     """
     events = snapshot_events() if events is None else events
     last = series[-1].start
-    after = after or last + timedelta(days=6)
-    first = after + timedelta(days=7 - after.weekday())
+    after = after or last + timedelta(days=7)
+    first = after + timedelta(days=(7 - after.weekday()) % 7)
     count = max((first - last).days // 7 - 1, 0) + HORIZON
     return [
         _week(start, None, events)
@@ -361,7 +362,7 @@ def issued_for(extract_id: int) -> list[ForecastIssuedPrediction]:
 
 
 def issue(extract: ForecastDataExtract, user_id: int | None, events=None) -> list[ForecastIssuedPrediction]:
-    """Refit every model on all completed weeks and save the 12 weeks from next Monday, once per extract."""
+    """Refit every model on all completed weeks and save 12 weeks from the Monday on or after today, once per extract."""
     if issued_for(extract.id):
         raise ValidationError("A forecast is already issued from this extract.")
     now = datetime.now(timezone.utc)

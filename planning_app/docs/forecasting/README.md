@@ -107,7 +107,9 @@ scheduler checks each minute. On a Monday (UTC), from
 `FORECAST_AUTO_ISSUE_HOUR` (default 06:00 UTC) and once today's
 `sales_open` and `sales_closed` imports have both succeeded, one worker
 claims the day, saves a VA05 extract from 1 January 2021 through today and
-issues from it. Saving and issuing have no user. Nothing is issued if an issue
+issues from it. The forecast covers that week and the 11 after it; the
+extract holds only completed weeks, so it ends the Sunday before. Saving and
+issuing have no user. Nothing is issued if an issue
 was already made that day, and a missed Monday is left as a gap. The homepage shows the last
 automatic result, including failures.
 

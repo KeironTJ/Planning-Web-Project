@@ -168,6 +168,16 @@ def test_issue_saves_twelve_weeks_from_next_monday_once_per_extract(db_session, 
         mc.issue(extract, planner_user.id, EVENTS)
 
 
+def test_monday_issue_starts_with_the_current_week(db_session, fast_sarima, planner_user, monkeypatch):
+    monkeypatch.setattr(Clock, "issued_on", CAPTURED + timedelta(hours=7))
+    extract = make_extract(db_session)
+
+    entries = mc.issue(extract, planner_user.id, EVENTS)
+
+    weeks = sorted({entry.target_week_start for entry in entries})
+    assert weeks[0] == CAPTURED.date() and len(weeks) == mc.HORIZON
+
+
 def test_forecast_page_compares_issues_and_feeds_monitoring(
     db_session, client, planner_user, fast_sarima,
 ):

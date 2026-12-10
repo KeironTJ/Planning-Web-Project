@@ -1446,8 +1446,10 @@ then removed before use, because it added more structure rather than less.
 4. Metrics: MAE, RMSE, WAPE, signed bias, skill versus the same-week-last-year
    baseline, MAPE (nonzero actuals) and weeks within 10% of actual. Positive
    bias means overforecast; positive skill means lower MAE than the baseline.
-5. Issue refits each model on all completed weeks and saves the 12 weeks
-   from next Monday as the `Weekly forecast` cohort, once per saved extract.
+5. Issue refits each model on all completed weeks and saves 12 weeks from
+   the Monday on or after the issue date as the `Weekly forecast` cohort,
+   once per saved extract. A Monday issue starts with that week (see
+   "Automatic issue in production" below).
    Monitoring scores them as actuals complete. The hold-out scores are stored
    in the issue's audit entry. Earlier draft rules (issue only from data saved
    in the last seven days, and a separate latest-extract check in the model
@@ -1551,6 +1553,18 @@ issue. Earlier development-issued forecasts are not migrated. They remain
 evidence in the development database. Model settings are unchanged, so the
 cohort name is unchanged.
 See [README.md](README.md#automatic-monday-issue) for operation and setup.
+
+**Forecast start (10 December 2026).** *Question:* the Monday issue skipped
+the week it was issued in, so its first target was a week away. Should it
+cover the current week instead? *Reasoning:* the series holds only completed
+weeks, so a Monday extract ends on the Sunday before and contains none of the
+current week's orders. Forecasting that week is a genuine one-week-ahead
+forecast and the most useful one for planning. *Decision:* issue 12 weeks from
+the Monday on or after the issue date. A Monday issue covers the current week
+and the 11 after it, with leads of 0 to 77 days; an issue on any other day
+still starts the following Monday. The change was made before the first
+production issue, so the production record uses one rule throughout. The
+development-only issue of 8 December 2026 used the earlier rule.
 
 ### Prospective evaluation: first test contract
 
