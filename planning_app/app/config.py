@@ -83,6 +83,11 @@ class BaseConfig:
     SCHEDULER_API_ENABLED: bool = False  # disable REST management API (not needed)
     SCHEDULER_TIMEZONE: str = "UTC"
 
+    # --- Weekly forecast ---
+    # Monday issue of the Weekly forecast cohort by the scheduler (hour in UTC).
+    FORECAST_AUTO_ISSUE: bool = os.environ.get("FORECAST_AUTO_ISSUE", "false").lower() == "true"
+    FORECAST_AUTO_ISSUE_HOUR: int = int(os.environ.get("FORECAST_AUTO_ISSUE_HOUR", 6))
+
 
 class DevelopmentConfig(BaseConfig):
     """Local development settings.
@@ -134,6 +139,7 @@ class ProductionConfig(BaseConfig):
     REMEMBER_COOKIE_SECURE: bool = os.environ.get("SESSION_COOKIE_SECURE", "true").lower() != "false"
     CACHE_TYPE: str = os.environ.get("CACHE_TYPE", "RedisCache")
     CACHE_REDIS_URL: str = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
+    FORECAST_AUTO_ISSUE: bool = os.environ.get("FORECAST_AUTO_ISSUE", "true").lower() == "true"
     SQLALCHEMY_ENGINE_OPTIONS: dict = {
         **BaseConfig.SQLALCHEMY_ENGINE_OPTIONS,
         "pool_size": 15,

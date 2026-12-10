@@ -335,6 +335,11 @@ def _run_scheduler_cycle(app) -> None:
     except BaseException:
         logger.exception("Scheduler[pid=%d]: tick crashed — will retry next cycle", pid)
     try:
+        from app.forecasting.auto_issue import run_if_due
+        run_if_due(app)
+    except BaseException:
+        logger.exception("Scheduler[pid=%d]: forecast auto-issue check crashed", pid)
+    try:
         time.sleep(60)
     except BaseException:
         logger.exception("Scheduler[pid=%d]: tick sleep interrupted — continuing", pid)

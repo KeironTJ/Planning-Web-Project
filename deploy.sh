@@ -29,7 +29,7 @@ echo "==> Pulling latest code..."
 git -C "$SCRIPT_DIR" pull origin
 
 echo "==> Installing/updating Python dependencies..."
-"$VENV/pip" install -q -r "$APP_DIR/requirements.txt"
+"$VENV/pip" install -q -r "$APP_DIR/requirements.txt" -r "$APP_DIR/requirements-forecasting.txt"
 
 if [ "$NO_MIGRATE" -eq 0 ]; then
   echo "==> Running DB migrations..."

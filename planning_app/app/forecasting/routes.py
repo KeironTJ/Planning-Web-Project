@@ -70,6 +70,7 @@ from .forecast_cohort import (
     COHORT_METHODS, COHORT_NAME, REPORTED_LEAD_DAYS,
     frozen_cohort_runs, issue_cohort, start_cohort_run,
 )
+from .auto_issue import last_status as last_auto_issue_status
 from .forecast_monitoring import build_forecast_monitoring, monitoring_focus
 from .model_comparison import (
     BAND as FORECAST_BAND, BLOCK as FORECAST_BLOCK, BOOSTING_PARAMS as FORECAST_BOOSTING_PARAMS,
@@ -354,6 +355,9 @@ def dashboard():
     return render_template(
         "forecasting/dashboard.html", title="AI Tools", extract=extract,
         unreviewed=unreviewed, issued=bool(issued), last_issue=last_issue,
+        auto_issue=current_app.config.get("FORECAST_AUTO_ISSUE"),
+        auto_issue_hour=current_app.config.get("FORECAST_AUTO_ISSUE_HOUR"),
+        auto_issue_status=last_auto_issue_status(),
         next_shutdown=min((
             date.fromisoformat(event["start"]) for event in snapshot_events()
             if event["event_type"] == "shutdown" and event["scope"] == "all"
@@ -368,7 +372,7 @@ def dashboard():
 def weekly_forecast():
     """Compare the three models on the last 12 completed weeks and issue the next 12."""
     extract = _latest_extract()
-    can_run = current_app.config.get("APP_ENVIRONMENT") != "production" and dependencies_available()
+    can_run = dependencies_available()
     comparison = error = chart = error_chart = None
     events_used = []
     issued = issued_for(extract.id) if extract else []
@@ -409,8 +413,6 @@ def weekly_forecast():
 @permission_required("view_planning")
 @permission_required("manage_planning")
 def weekly_forecast_issue():
-    if current_app.config.get("APP_ENVIRONMENT") == "production":
-        abort(403, description="Model fitting is not enabled in production.")
     if not dependencies_available():
         flash("Install the forecasting dependencies first.", "warning")
         return redirect(url_for("forecasting.weekly_forecast"))

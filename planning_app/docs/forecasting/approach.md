@@ -1530,6 +1530,28 @@ current extract and calendar rather than saved as-of snapshots. Prospective
 results are needed before concluding that tuning generalises. This experiment
 did not change the application model or issue any forecasts.
 
+### Automatic issue in production: 10 December 2026
+
+**Question.** Should the weekly issue keep running in the development
+application?
+
+**Reasoning.** The development application runs only while its PC is in use,
+so a Monday issue depends on someone starting it. The production application
+runs continuously and already refreshes the Epicor sales imports on a
+schedule. Model fitting had been development-only to protect the operational
+service. The simplified `Weekly forecast` cohort now takes about 15 seconds,
+so it no longer needs the background research runner.
+
+**Decision.** Production issues the `Weekly forecast` cohort automatically
+each Monday, after that day's sales imports succeed. The forecast page can
+also compare and issue in production. Research experiments, tuning and the
+archived `P1-GBP-weekly-v1` cohort stay development-only. Production keeps a
+separate database, so its monitoring record starts with the first automatic
+issue. Earlier development-issued forecasts are not migrated. They remain
+evidence in the development database. Model settings are unchanged, so the
+cohort name is unchanged.
+See [README.md](README.md#automatic-monday-issue) for operation and setup.
+
 ### Prospective evaluation: first test contract
 
 The retrospective evidence supports a narrow test, not a choice of operational

@@ -1,12 +1,15 @@
 from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock
 
 import pytest
 
 from app.auth.models import AuditLog
 from app.core.exceptions import ValidationError
+from app.forecasting import auto_issue
 from app.forecasting import model_comparison as mc
 from app.forecasting.models import ForecastDataExtract, ForecastDataRecord, ForecastIssuedPrediction
 from app.forecasting.weekly_intake import REQUIRED_FIELDS, financial_year_start
+from app.sales.orders.models import ImportBatch
 from .conftest import login
 
 FIRST = financial_year_start(2023)
@@ -180,8 +183,8 @@ def test_forecast_page_compares_issues_and_feeds_monitoring(
     assert f"Cohort {mc.COHORT}" in monitoring.get_data(as_text=True)
 
 
-def test_forecast_issue_requires_manage_permission_and_is_blocked_in_production(
-    app, db_session, client, planner_user, viewer_user, monkeypatch,
+def test_forecast_issue_requires_manage_permission_and_runs_in_production(
+    app, db_session, client, planner_user, viewer_user, monkeypatch, fast_sarima,
 ):
     extract = make_extract(db_session)
     login(client, viewer_user.email, "Viewer!Pass1234")
@@ -191,8 +194,61 @@ def test_forecast_issue_requires_manage_permission_and_is_blocked_in_production(
     client.get("/auth/logout")
     login(client, planner_user.email, "Planner!Pass1234")
     monkeypatch.setitem(app.config, "APP_ENVIRONMENT", "production")
-    assert client.post("/ai-tools/forecast/issue", data={"extract_id": extract.id}).status_code == 403
-    assert "Run the comparison in the development application" in client.get(
-        "/ai-tools/forecast",
-    ).get_data(as_text=True)
-    assert ForecastIssuedPrediction.query.count() == 0
+    assert "Compare models" in client.get("/ai-tools/forecast").get_data(as_text=True)
+    response = client.post("/ai-tools/forecast/issue", data={"extract_id": extract.id}, follow_redirects=True)
+    assert "Forecast issued" in response.get_data(as_text=True)
+    assert ForecastIssuedPrediction.query.count() == len(mc.MODELS) * mc.HORIZON
+
+
+def _sales_batches(db_session, uploaded_at, types=auto_issue.SALES_IMPORTS):
+    for import_type in types:
+        db_session.add(ImportBatch(import_type=import_type, status=ImportBatch.STATUS_SUCCESS, uploaded_at=uploaded_at))
+    db_session.commit()
+
+
+def test_auto_issue_waits_for_monday_hour_and_todays_sales_import_then_claims_once(app, db_session, monkeypatch):
+    started = []
+    monkeypatch.setattr(auto_issue.threading, "Thread", lambda **kwargs: Mock(start=lambda: started.append(kwargs)))
+    monkeypatch.setitem(app.config, "FORECAST_AUTO_ISSUE", True)
+    monkeypatch.setitem(app.config, "FORECAST_AUTO_ISSUE_HOUR", 6)
+    monday = datetime(2026, 12, 14, 7, tzinfo=timezone.utc)
+
+    _sales_batches(db_session, monday - timedelta(days=1))
+    _sales_batches(db_session, monday.replace(hour=1), types=("epicor_sales_open",))
+    assert not auto_issue.run_if_due(app, monday.replace(hour=5))
+    assert not auto_issue.run_if_due(app, monday + timedelta(days=1))
+    assert not auto_issue.run_if_due(app, monday)  # closed-order import not refreshed today
+
+    _sales_batches(db_session, monday.replace(hour=2), types=("epicor_sales_closed",))
+    assert auto_issue.run_if_due(app, monday)
+    assert not auto_issue.run_if_due(app, monday + timedelta(minutes=1))
+    assert [call["args"][1] for call in started] == [monday.date()]
+
+    monkeypatch.setitem(app.config, "FORECAST_AUTO_ISSUE", False)
+    assert not auto_issue.run_if_due(app, monday + timedelta(weeks=1))
+
+
+def test_auto_issue_saves_todays_extract_issues_once_and_records_status(app, db_session, fast_sarima, monkeypatch):
+    extract = make_extract(db_session)
+    periods = []
+
+    def save(user_id, period):
+        periods.append((user_id, period))
+        return extract
+
+    monkeypatch.setattr("app.forecasting.data_quality.save_va05_extract", save)
+    day = Clock.issued_on.date()
+
+    auto_issue._run(app, day)
+
+    assert periods == [(None, (auto_issue.DATA_START, day))]
+    assert ForecastIssuedPrediction.query.filter_by(cohort=mc.COHORT, issued_by_id=None).count() == (
+        len(mc.MODELS) * mc.HORIZON
+    )
+    assert f"Issued {len(mc.MODELS) * mc.HORIZON}" in auto_issue.last_status()
+    auto_issue._run(app, day)
+    assert len(periods) == 1 and "already issued today" in auto_issue.last_status()
+
+    monkeypatch.setattr(mc, "issue", Mock(side_effect=ValidationError("No usable weeks to fit.")))
+    auto_issue._run(app, day + timedelta(weeks=1))
+    assert "Failed: No usable weeks to fit." in auto_issue.last_status()

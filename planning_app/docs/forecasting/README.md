@@ -97,8 +97,27 @@ on the same eligible weeks. Positive skill is better; negative skill is worse.
 Weeks with quality exceptions are interpolated for fitting and left out of
 scoring. Issuing uses the latest saved extract and runs once per extract. Save
 fresh data and issue on a Monday so the first target is seven days ahead.
-Model fitting is development-only. The hold-out scores are saved in the audit
-log with each issue.
+The hold-out scores are saved in the audit log with each issue.
+
+### Automatic Monday issue
+
+The always-on production application issues the `Weekly forecast` cohort
+itself; the development application only runs while its PC is in use. The
+scheduler checks each minute. On a Monday (UTC), from
+`FORECAST_AUTO_ISSUE_HOUR` (default 06:00 UTC) and once today's
+`sales_open` and `sales_closed` imports have both succeeded, one worker
+claims the day, saves a VA05 extract from 1 January 2021 through today and
+issues from it. Saving and issuing have no user. Nothing is issued if an issue
+was already made that day, and a missed Monday is left as a gap. The homepage shows the last
+automatic result, including failures.
+
+`FORECAST_AUTO_ISSUE` is `true` by default in production and `false`
+elsewhere. Production needs the packages in `requirements-forecasting.txt`
+(installed by `deploy.sh`) and local sales orders back to 1 January 2021:
+the comparison needs at least two years plus 12 weeks. Backfill once with
+`flask epicor sync sales_closed -p OrderDateFrom=2021-01-01 -p OrderDateTo=<today>`
+if the production database does not hold that history. Research experiments,
+tuning and the archived `P1-GBP-weekly-v1` cohort stay development-only.
 
 The project's core deliverable is the hold-out comparison in step 4. Issuing
 and monitoring are the lightweight follow-on that checks the chosen model as
