@@ -141,6 +141,19 @@ def test_block_wape_scores_complete_four_week_totals_and_range_uses_held_out_wee
     assert mc.likely_range([110.0, None], errors_only[:2]) is None
 
 
+def test_comparison_is_shared_with_other_workers(app, db_session, fast_sarima, monkeypatch):
+    extract = make_extract(db_session)
+    with app.test_request_context():
+        computed = mc.cached_compare(extract)
+        mc._CACHE.clear()  # another gunicorn worker has an empty in-process cache
+        monkeypatch.setattr(mc, "compare", Mock(side_effect=AssertionError("recomputed")))
+
+        shared = mc.cached_compare(extract, run=False)
+
+    assert shared is not None
+    assert shared["results"]["last_year"]["values"] == computed["results"]["last_year"]["values"]
+
+
 def test_issue_saves_twelve_weeks_from_next_monday_once_per_extract(db_session, fast_sarima, planner_user):
     extract = make_extract(db_session)
 

@@ -44,10 +44,12 @@ def db(app):
 @pytest.fixture(scope="function", autouse=True)
 def db_session(db):
     """Expose the active session; tests get a clean DB via function-scoped db."""
+    from app.extensions import cache
     from app.forecasting.routes import _HISTORY_CACHE
 
-    # Fresh databases reuse extract ids, so cached weekly history must not carry over.
+    # Fresh databases reuse extract ids, so cached weekly history and comparisons must not carry over.
     _HISTORY_CACHE.clear()
+    cache.clear()
     yield db.session
 
 

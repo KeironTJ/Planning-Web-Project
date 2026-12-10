@@ -14,6 +14,7 @@
 6. Issue: refit each model on every completed week and save the next 12 weeks for monitoring.
 """
 
+import hashlib
 import json
 import math
 import warnings
@@ -297,22 +298,44 @@ def compare(extract: ForecastDataExtract, events=None) -> dict:
     return {"series": series, "history": history, "test": test, "results": results, "events": events}
 
 
-_CACHE: dict[tuple, dict] = {}
+_CACHE: dict[str, dict] = {}
+_SHARED_TIMEOUT = 7 * 24 * 3600
 
 
 def cached_compare(extract: ForecastDataExtract, run: bool = True) -> dict | None:
     """Reuse a comparison while the extract and business calendar are unchanged.
 
-    With `run=False` only an existing result is returned.
+    Results are also kept in the shared application cache so every web worker can show a
+    comparison computed by another. With `run=False` only an existing result is returned.
     """
+    from flask import current_app
+
+    from app.extensions import cache
+
     events = snapshot_events()
-    key = (extract.id, extract.content_hash, json.dumps(events, sort_keys=True, default=str))
-    if key not in _CACHE:
-        if not run:
-            return None
+    calendar = hashlib.sha256(json.dumps(events, sort_keys=True, default=str).encode()).hexdigest()
+    key = f"forecast-compare:{extract.id}:{extract.content_hash}:{calendar}"
+    if key in _CACHE:
+        return _CACHE[key]
+    try:
+        shared = cache.get(key)
+    except Exception:
+        current_app.logger.warning("Shared cache unavailable for model comparison", exc_info=True)
+        shared = None
+    if shared is not None:
         _CACHE.clear()
-        _CACHE[key] = compare(extract, events)
-    return _CACHE[key]
+        _CACHE[key] = shared
+        return shared
+    if not run:
+        return None
+    result = compare(extract, events)
+    _CACHE.clear()
+    _CACHE[key] = result
+    try:
+        cache.set(key, result, timeout=_SHARED_TIMEOUT)
+    except Exception:
+        current_app.logger.warning("Could not share model comparison across workers", exc_info=True)
+    return result
 
 
 def future_weeks(series: list[Week], events=None, after: date | None = None) -> list[Week]:
