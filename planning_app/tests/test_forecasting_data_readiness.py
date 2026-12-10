@@ -73,12 +73,12 @@ def test_data_readiness_reports_local_order_quality_without_claiming_history(
     assert "Choose saved data, check coverage and review outstanding findings." in html
     assert '<details class="card mb-4" id="live-checks">' in html
     assert "No saved extracts yet" in html
-    assert "mutable local sales-order table" in html
+    assert "Counts from the current local VA05 import." in html
     assert '<div class="fs-4 fw-semibold">3</div>' in html
     assert "Required dates earlier than order dates" in html
     assert ">EA, M</td>" in html
     assert ">EUR, GBP</td>" in html
-    assert "actual shipment detail" in html
+    assert "Reconcile saved intake totals with the source report." in html
     assert "01/01/2026 to 20/01/2026" in html
     assert "02/01/2026 to 02/01/2026" in html
     assert "19/01/2026 to 01/02/2026" in html
@@ -121,7 +121,7 @@ def test_readiness_uses_consistent_release_order_dates_not_received_dates(
     response = client.get("/ai-tools/data-readiness")
     assert response.status_code == 200
     html = " ".join(response.get_data(as_text=True).split())
-    assert html.index("Project 1: Epicor order-date readiness") < html.index("Missing order-received dates")
+    assert html.index("Epicor order-date coverage") < html.index("Missing order-received dates")
     assert "Releases with missing order dates</th> <td>1</td>" in html
     assert "Releases with inconsistent order dates</th> <td>2</td>" in html
     assert "Releases dated outside SOI 2026</th> <td>2</td>" in html

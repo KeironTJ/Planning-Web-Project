@@ -22,35 +22,35 @@
       <p class="small text-muted mt-1 mb-0">Only used when a summed model is selected. Include the same company-wide model below for a fair comparison.</p>
     </div>
   </div>
-  <p class="small text-muted mt-2 mb-0">Identities are fixed using history before tuning. A remainder keeps new/unattributed value in the total. Customer models use the top 10 prior-known customers plus remainder by default (change in Advanced; 0 = every customer, often hundreds of models). Groups always use every captured group. Group labels are captured Epicor groups, not verified historical Planning memberships.</p>
+  <p class="small text-muted mt-2 mb-0">Customer totals use the top 10 customers plus a remainder for all other value. Change the customer limit in Advanced. Group totals use every captured Epicor group.</p>
 </fieldset>
 <fieldset class="mb-3">
   <legend class="fs-6">Test the previous-week hypothesis</legend>
   {% for key in primary_models %}
   <div class="form-check"><input class="form-check-input" type="checkbox" id="model_{{ key }}" name="models" value="{{ key }}"{% if key in controls.models %} checked{% endif %}><label class="form-check-label" for="model_{{ key }}">{{ configurable_models[key] }}{% if key == 'regression' %} (previous week){% endif %}</label></div>
   {% endfor %}
-  <p class="small text-muted mt-2 mb-0">Repeating the latest week, the four-week mean and same-financial-week-last-year are always included as benchmarks. A one-week <strong>lag</strong> means the latest value is the input, not that the forecast horizon is one week. Later recursive inputs are predictions, never future actuals.</p>
+  <p class="small text-muted mt-2 mb-0">Benchmarks always include previous week, four-week mean and same financial week last year. Lag 1 uses the latest weekly value; the horizon sets how many weeks to forecast.</p>
   <p class="small text-muted mt-1 mb-0"><strong>Always tested too:</strong> last year scaled by recent year-on-year growth (13, 26 or 52 weeks), and a weighted combination of that with the best learned model. The window, weight and partner are chosen on earlier tuning blocks only.</p>
 </fieldset>
 <div class="row g-2 mb-3 align-items-end">
   <div class="col-md-3"><label class="form-label" for="planned_growth">Planned growth for next forecast (%)</label>
     <input class="form-control" type="number" step="0.1" min="-50" max="100" id="planned_growth" name="planned_growth" value="{{ controls.planned_growth }}" placeholder="e.g. 9.1"></div>
-  <div class="col-md-9"><p class="small text-muted mb-0">Optional business assumption, e.g. 9.1 for sales of &pound;16.5m &rarr; &pound;18m. Shown beside the next forecasts as &ldquo;last year + planned growth&rdquo; and compared with the growth each model implies. It is a scenario, not scored: past plans were not recorded, so it cannot be tested retrospectively.</p></div>
+  <div class="col-md-9"><p class="small text-muted mb-0">Optional scenario alongside the next forecasts. Enter 9.1 for growth from &pound;16.5m to &pound;18m. This appears as &ldquo;last year + planned growth&rdquo; with no historical score.</p></div>
 </div>
 <div class="form-check mb-3"><input class="form-check-input" type="checkbox" id="shutdown_zero" name="shutdown_zero" value="1"{% if controls.shutdown_zero %} checked{% endif %}><label class="form-check-label" for="shutdown_zero">Treat recorded Christmas shutdown weeks with no orders as zero intake</label>
-  <p class="small text-muted mb-0">Order processing is closed in these weeks, so demand builds up into week 1. As zeros, the week before week 1 becomes usable, letting forecasts start right before the spike. Uses company-wide shutdowns from the business-event calendar; weeks with any release are unchanged.</p></div>
+  <p class="small text-muted mb-0">Uses company-wide shutdowns from the business calendar. Only weeks with no releases are set to zero.</p></div>
 {% if 'customers' in target_options %}
 <div class="row g-2 mb-3">
   <div class="col-md-4"><label class="form-label" for="split_customers">Forecast these customers separately</label>
     <select class="form-select" id="split_customers" name="split_customers" multiple size="4">{% for key, label in target_options.customers.items() %}<option value="{{ key }}"{% if key in controls.split_customers %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
-  <div class="col-md-8"><p class="small text-muted mb-0">Optional, whole-company target only. Adds a &ldquo;split&rdquo; method: the chosen customers are forecast from their own same week last year (so a sale that recurs at the same time, such as Loaf&rsquo;s Christmas sale, carries forward), and the rest of the business blends its own growth-adjusted last year with the best learned model. Both parts are chosen on earlier tuning blocks and scored on the summed company total.</p></div>
+  <div class="col-md-8"><p class="small text-muted mb-0">For the whole-company target, add a split forecast: selected customers use their own same week last year; the remainder uses a growth-adjusted blend. Scores use the summed company total.</p></div>
 </div>
 {% endif %}
 <details class="mb-3">
   <summary>Seasonal and business-period comparisons</summary>
   <label class="form-label mt-2" for="review_periods">Review periods (one per line)</label>
   <textarea class="form-control font-monospace" id="review_periods" name="review_periods" rows="4" placeholder="Christmas run-in, 11-01, 12-31&#10;Year-end, 12-20, 01-10">{{ controls.review_periods }}</textarea>
-  <p class="small text-muted">Use <code>Label, MM-DD, MM-DD</code> for yearly periods, including year-end wrap, or <code>Label, YYYY-MM-DD, YYYY-MM-DD</code> for one-off dates. These compare errors by target-week start, not training subsets or verified shutdowns. The seasonal-cycle model is what adds calendar information to training.</p>
+  <p class="small text-muted">Use <code>Label, MM-DD, MM-DD</code> for yearly periods or <code>Label, YYYY-MM-DD, YYYY-MM-DD</code> for one-off dates. Periods group errors by target-week start date.</p>
 </details>
 <p class="small text-muted">Evaluation: {{ controls.evaluation_start | uk_date }}&ndash;{{ controls.evaluation_end | uk_date }}; {{ controls.window }} history from {{ controls.training_start | uk_date }}; parameter selection from {{ controls.tuning_start | uk_date }}; refit every {{ controls.retrain_every }} weeks. Change the design below.</p>
 {% set advanced_models = configurable_models | reject('in', primary_models) | list %}
@@ -73,10 +73,10 @@
     {% for key in advanced_models %}
     <div class="form-check"><input class="form-check-input" type="checkbox" id="model_{{ key }}" name="models" value="{{ key }}"{% if key in controls.models %} checked{% endif %}><label class="form-check-label" for="model_{{ key }}">{{ configurable_models[key] }}</label></div>
     {% endfor %}
-    <p class="small text-muted mt-2">Other boosting variants use four prior weeks, with optional financial-week position, seasonal cycle or recorded events. ARIMA models the historical series. Feature-decision records explain choices but do not automatically change these inputs.</p>
+    <p class="small text-muted mt-2">Select additional inputs to compare: four prior weeks, financial-week position, seasonal cycle or recorded events. ARIMA uses the historical series.</p>
     <div class="form-check"><input class="form-check-input" type="checkbox" name="event_types" value="shutdown" id="use_shutdown"{% if 'shutdown' in controls.event_types %} checked{% endif %}><label class="form-check-label" for="use_shutdown">Use recorded shutdowns</label></div>
     <div class="form-check"><input class="form-check-input" type="checkbox" name="event_types" value="promotion" id="use_promotion"{% if 'promotion' in controls.event_types %} checked{% endif %}><label class="form-check-label" for="use_promotion">Use recorded promotions</label></div>
-    <p class="small text-muted mt-2">Events require the business-event model and its event-free four-lag seasonal comparator, with historical training examples in every evaluation fold. The saved calendar is retrospective, not as-of evidence. Customer/group component models are event-free.</p>
+    <p class="small text-muted mt-2">To use events, select the business-event model and the four-lag seasonal comparator. Each evaluation fold needs historical event examples. Events apply to company-wide models.</p>
   </fieldset>
   <fieldset class="mb-3"><legend class="fs-6">Alternative forecast target</legend>
     <label class="form-label" for="scope">Target (weekly net GBP)</label>
@@ -87,7 +87,7 @@
       {% if 'customers' in target_options %}<div class="col-md-6"><label class="form-label" for="scope_customers">Selected customers</label><select class="form-select" id="scope_customers" name="scope_customers" multiple size="5">{% for key, label in target_options.customers.items() %}<option value="{{ key }}"{% if controls.scope == 'customers' and key in controls.scope_keys %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>{% endif %}
       {% if 'customer_group' in target_options %}<div class="col-md-6"><label class="form-label" for="scope_groups">Selected Epicor customer groups</label><select class="form-select" id="scope_groups" name="scope_groups" multiple size="5">{% for key, label in target_options.customer_group.items() %}<option value="{{ key }}"{% if controls.scope == 'customer_group' and key in controls.scope_keys %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>{% endif %}
     </div>
-    <p class="small text-muted mt-2">This forecasts the selected contribution only, not a rebuilt company total. Turn summed total comparisons off for this mode. Missing company weeks stay unavailable; missing/conflicting attribution is excluded from the selection.</p>
+    <p class="small text-muted mt-2">Forecast only the selected customers or groups. Turn off summed-total comparisons for this mode. Unavailable weeks and unassigned value are excluded.</p>
   </fieldset>
   <details><summary>Parameter search</summary>
     <label class="form-label mt-2" for="search">Candidate values as JSON lists</label>

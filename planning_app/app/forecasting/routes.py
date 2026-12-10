@@ -10,6 +10,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from io import StringIO
+from statistics import quantiles
 
 from flask import Response, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
@@ -35,15 +36,19 @@ from .data_quality import (
     FEATURE_DECISIONS,
     MAX_PAGE_REVIEWS,
     NONPOSITIVE_GBP_GROUPS,
+    RETIRED_REVIEW_RULES,
     confirm_review_suggestions,
     delete_unreviewed_extract,
     extract_has_reviews,
     finding_elements,
     finding_matches,
     group_nonpositive_gbp,
+    has_review_findings,
     matching_record_ids,
     preview_finding_reviews,
     review_suggestions,
+    review_findings,
+    review_summary,
     save_data_decision,
     save_data_decisions,
     save_finding_reviews,
@@ -65,9 +70,11 @@ from .forecast_cohort import (
     COHORT_METHODS, COHORT_NAME, REPORTED_LEAD_DAYS,
     frozen_cohort_runs, issue_cohort, start_cohort_run,
 )
-from .forecast_monitoring import build_forecast_monitoring
+from .forecast_monitoring import build_forecast_monitoring, monitoring_focus
 from .model_comparison import (
-    BAND as FORECAST_BAND, COHORT as FORECAST_COHORT, HORIZON as FORECAST_HORIZON, MODELS as FORECAST_MODELS,
+    BAND as FORECAST_BAND, BLOCK as FORECAST_BLOCK, BOOSTING_PARAMS as FORECAST_BOOSTING_PARAMS,
+    COHORT as FORECAST_COHORT, HORIZON as FORECAST_HORIZON, MODELS as FORECAST_MODELS,
+    RANGE as FORECAST_RANGE, SARIMA_ORDER as FORECAST_SARIMA_ORDER, SARIMA_SEASONAL as FORECAST_SARIMA_SEASONAL,
     cached_compare, future_weeks, issue as issue_forecast, issued_for,
 )
 from .evaluation_diagnostics import paired_block_wape_interval
@@ -89,10 +96,11 @@ from .services import (
 )
 from .weekly_intake import (
     CALENDAR, END, FIRST_WEEK, MIX_AXES, REQUIRED_FIELDS, RULES, WEEK,
-    IntakeWeek, MixSummary, available_mix_axes, explore_intake_history, explore_weekly_intake,
+    IntakeWeek, MixSummary, WeeklyIntake, available_mix_axes, explore_intake_history, explore_weekly_intake,
     customer_concentration, financial_month, financial_year, financial_year_start,
-    score_forecasts, seasonal_heatmap, summarize_mix, summarize_time_patterns,
-    summarize_weekly_distribution,
+    score_forecasts, seasonal_heatmap, summarize_lag_profile, summarize_mix,
+    summarize_seasonal_profile, summarize_time_patterns,
+    summarize_weekly_distribution, week_ranges, yearly_totals,
 )
 
 
@@ -147,6 +155,59 @@ def _intake_years(weeks):
     for week in weeks:
         years.setdefault(financial_year(week.start), []).append(week)
     return years
+
+
+def _shutdown_names(weeks) -> dict[date, str]:
+    """Name of the company-wide shutdown overlapping each week, keyed by week start."""
+    shutdowns = [
+        (date.fromisoformat(event["start"]), date.fromisoformat(event["end"]), event["name"])
+        for event in snapshot_events() if event["event_type"] == "shutdown" and event["scope"] == "all"
+    ]
+    names = {}
+    for week in weeks:
+        name = next((n for start, end, n in shutdowns if start <= week.end and end >= week.start), None)
+        if name:
+            names[week.start] = name
+    return names
+
+
+_HISTORY_CACHE: dict[tuple, object] = {}
+_HISTORY_CACHE_SIZE = 16
+
+
+def _cached(key: tuple, build):
+    value = _HISTORY_CACHE.pop(key, None)
+    if value is None:
+        value = build()
+    _HISTORY_CACHE[key] = value
+    while len(_HISTORY_CACHE) > _HISTORY_CACHE_SIZE:
+        _HISTORY_CACHE.pop(next(iter(_HISTORY_CACHE)))
+    return value
+
+
+def _extract_key(extract: ForecastDataExtract) -> tuple:
+    return (extract.id, extract.content_hash, extract.captured_at, extract.order_period)
+
+
+def _intake_history(extract: ForecastDataExtract) -> WeeklyIntake:
+    """Weekly history for a saved extract; saved rows never change, so reuse the result."""
+    return _cached(("history", *_extract_key(extract)), lambda: explore_intake_history(
+        _intake_records(extract.id), extract.captured_at.date(), period=extract.order_period,
+    ))
+
+
+def _year_intake(extract: ForecastDataExtract, year: int, fields) -> tuple[WeeklyIntake, dict[str, set[str]]]:
+    """Selected-year profile with mix detail and captured customer names, reused like the history."""
+    def build():
+        names: dict[str, set[str]] = {}
+        profile = explore_weekly_intake(
+            _intake_records(extract.id, names if "customer_name" in fields else None),
+            extract.captured_at.date(), mix_axes=available_mix_axes(fields), year=year,
+            period=extract.order_period,
+        )
+        return profile, names
+
+    return _cached(("year", *_extract_key(extract), year, tuple(fields)), build)
 
 
 def _intake_records(extract_id: int, names: dict[str, set[str]] | None = None):
@@ -237,6 +298,42 @@ def _forecast_chart(series, test, results, future=None, issued=None) -> dict:
     }
 
 
+def _error_chart(test, results) -> dict | None:
+    """Grouped bars of forecast minus actual for each scored test week, symmetric around zero."""
+    keys = [key for key, result in results.items() if not result["error"]]
+    errors = {
+        key: [
+            None if value is None or week.actual is None else value - week.actual
+            for value, week in zip(results[key]["values"], test)
+        ]
+        for key in keys
+    }
+    scale = max((abs(error) for values in errors.values() for error in values if error is not None), default=0.0)
+    if not scale:
+        return None
+    left, right, top, bottom = 70.0, 610.0, 20.0, 170.0
+    zero = (top + bottom) / 2
+    group = (right - left) / len(test)
+    width = group * 0.8 / len(keys)
+    bars = []
+    for row, week in enumerate(test):
+        for column, key in enumerate(keys):
+            error = errors[key][row]
+            if error is None:
+                continue
+            height = abs(error) / scale * (zero - top)
+            bars.append({
+                "x": round(left + row * group + group * 0.1 + column * width, 1),
+                "y": round(zero - height if error > 0 else zero, 1),
+                "width": round(width, 1), "height": round(max(height, 0.5), 1),
+                "colour": CHART_COLOURS[key], "label": FORECAST_MODELS[key], "week": week.start, "error": error,
+            })
+    return {
+        "scale": scale, "top": top, "bottom": bottom, "left": left, "right": right, "zero": zero,
+        "first": test[0].start, "last": test[-1].start, "bars": bars,
+    }
+
+
 def _latest_extract():
     return ForecastDataExtract.query.order_by(ForecastDataExtract.id.desc()).first()
 
@@ -249,7 +346,7 @@ def dashboard():
     """Four steps: save data, explore it, compare and issue a forecast, then monitor."""
     extract = _latest_extract()
     counts = _extract_review_counts(extract.id) if extract else {}
-    unreviewed = extract.summary.get("flagged_rows", 0) - sum(counts.values()) if extract else 0
+    unreviewed = review_summary(extract).get("flagged_rows", 0) - sum(counts.values()) if extract else 0
     issued = issued_for(extract.id) if extract else []
     last_issue = ForecastIssuedPrediction.query.filter_by(cohort=FORECAST_COHORT).order_by(
         ForecastIssuedPrediction.issued_at.desc(),
@@ -272,7 +369,8 @@ def weekly_forecast():
     """Compare the three models on the last 12 completed weeks and issue the next 12."""
     extract = _latest_extract()
     can_run = current_app.config.get("APP_ENVIRONMENT") != "production" and dependencies_available()
-    comparison = error = chart = None
+    comparison = error = chart = error_chart = None
+    events_used = []
     issued = issued_for(extract.id) if extract else []
     if extract is not None:
         run = can_run and request.args.get("run") == "1"
@@ -286,13 +384,22 @@ def weekly_forecast():
     if comparison is not None:
         future = future_weeks(comparison["series"], after=issued[0].issued_at.date()) if issued else None
         chart = _forecast_chart(comparison["series"], comparison["test"], comparison["results"], future, issued)
+        error_chart = _error_chart(comparison["test"], comparison["results"])
+        events_used = [
+            event for event in comparison["events"]
+            if event["event_type"] == "promotion" or (event["event_type"] == "shutdown" and event["scope"] == "all")
+        ]
     rows = {}
     for entry in issued:
         rows.setdefault(entry.target_week_start, {})[entry.method] = entry.forecast_gbp
     return render_template(
         "forecasting/forecast.html", title="Forecast", extract=extract, comparison=comparison,
-        error=error, chart=chart, models=FORECAST_MODELS, colours=CHART_COLOURS, band=FORECAST_BAND,
+        error=error, chart=chart, error_chart=error_chart, events_used=events_used,
+        models=FORECAST_MODELS, colours=CHART_COLOURS, band=FORECAST_BAND,
         horizon=FORECAST_HORIZON, issued_rows=sorted(rows.items()),
+        block=FORECAST_BLOCK, range_share=FORECAST_RANGE,
+        sarima_order=FORECAST_SARIMA_ORDER, sarima_seasonal=FORECAST_SARIMA_SEASONAL,
+        boosting_params=FORECAST_BOOSTING_PARAMS,
         can_manage=current_user.has_permission("manage_planning"), can_run=can_run,
     )
 
@@ -345,21 +452,45 @@ def intake_history(extract_id: int):
     extract = ForecastDataExtract.query.get_or_404(extract_id)
     if not REQUIRED_FIELDS.issubset(extract.source_settings.get("fields", ())):
         abort(400, description="This saved extract lacks required weekly GBP fields.")
-    records = ForecastDataRecord.query.with_entities(ForecastDataRecord.data)
-    records = records.filter_by(extract_id=extract.id).yield_per(500)
-    captured_on = extract.captured_at.date()
-    profile = explore_intake_history(
-        (data for (data,) in records), captured_on, period=extract.order_period,
-    )
+    profile = _intake_history(extract)
     years: dict[int, dict[int, list[IntakeWeek]]] = {}
     for week in profile.weeks:
         years.setdefault(financial_year(week.start), {}).setdefault(
             financial_month(week.number), [],
         ).append(week)
+    if "year" in request.args:
+        selected_year = request.args.get("year", type=int)
+        if selected_year not in years:
+            abort(400, description="Choose a financial year covered by this extract.")
+    else:
+        selected_year = max(years) if years else None
+    month_spans: dict[int, int] = {}
+    for number in range(1, 54):
+        month = financial_month(number)
+        month_spans[month] = month_spans.get(month, 0) + 1
+    shutdown_names = _shutdown_names(profile.weeks)
+    # Matches zero_shutdown_weeks: empty, unflagged weeks in a company-wide shutdown count as zero.
+    states = {
+        week.start: "partial" if week.partial else "flagged" if week.exceptions
+        else "observed" if week.net_gbp is not None
+        else "shutdown" if week.start in shutdown_names and not week.releases
+        else "unavailable"
+        for week in profile.weeks
+    }
 
     return render_template(
-        "forecasting/intake_history.html", title=f"Coverage review {extract.reference}",
-        extract=extract, years=years, weeks=profile.weeks,
+        "forecasting/intake_history.html", title="Coverage",
+        extract=extract, years=years, weeks=profile.weeks, selected_year=selected_year,
+        grid={
+            year: {week.number: week for month_weeks in months.values() for week in month_weeks}
+            for year, months in years.items()
+        },
+        month_spans=month_spans,
+        states=states,
+        shutdown_names=shutdown_names,
+        gaps=[(financial_year(w.start), w) for w in profile.weeks if states[w.start] == "unavailable"],
+        flagged=[(financial_year(w.start), w) for w in profile.weeks if states[w.start] == "flagged"],
+        can_manage=current_user.has_permission("manage_planning"),
         unassigned_dates=profile.issues["Releases with missing or conflicting order dates"],
         future_dates=profile.issues["Releases dated after the capture"],
     )
@@ -467,37 +598,58 @@ def time_patterns(extract_id: int):
     extract = ForecastDataExtract.query.get_or_404(extract_id)
     if not REQUIRED_FIELDS.issubset(extract.source_settings.get("fields", ())):
         abort(400, description="This saved extract lacks required weekly GBP fields.")
-    records = ForecastDataRecord.query.filter_by(extract_id=extract.id).with_entities(
-        ForecastDataRecord.data,
-    ).yield_per(500)
-    profile = explore_intake_history(
-        (data for (data,) in records), extract.captured_at.date(), period=extract.order_period,
-    )
+    profile = _intake_history(extract)
+    years = _intake_years(profile.weeks)
+    selected_year = request.args.get("year", type=int)
+    if "year" in request.args and selected_year not in years:
+        abort(400, description="Choose a financial year covered by this extract.")
+    if selected_year is None and years:
+        selected_year = max(years)
+
+    week_counts = {
+        year: (financial_year_start(year + 1) - financial_year_start(year)).days // 7
+        for year in years
+    }
+    last_week = max(week_counts.values(), default=52)
+    selected_weeks = years[selected_year] if selected_year is not None else []
+    heatmap = seasonal_heatmap(years)
+    seasonal_profile = summarize_seasonal_profile(years)
+    seasonality_chart = []
+    for year in sorted(years, reverse=True):
+        by_number = {week.number: week for week in years[year]}
+        if not any(not week.partial and week.net_gbp is not None for week in years[year]):
+            continue
+        ratios = heatmap[year][1]
+        seasonality_chart.append({
+            "year": year,
+            "weeks": [
+                {
+                    "gbp": float(week.net_gbp) if week and not week.partial
+                    and week.net_gbp is not None else None,
+                    "ratio": float(ratios[number]) if number in ratios else None,
+                    "flagged": bool(week and week.exceptions),
+                    "start": week.start.isoformat() if week else None,
+                }
+                for number in range(1, last_week + 1)
+                for week in (by_number.get(number),)
+            ],
+        })
+    seasonality_profile_data = [
+        {
+            "week": point["week"],
+            "gbp": {
+                key: float(value) if value is not None else None
+                for key, value in point["gbp"].items()
+            },
+            "ratio": {
+                key: float(value) if value is not None else None
+                for key, value in point["ratio"].items()
+            },
+        }
+        for point in seasonal_profile
+    ]
+
     lags, sensitivity, comparisons = summarize_time_patterns(profile.weeks)
-    years = {}
-    for week in profile.weeks:
-        years.setdefault(financial_year(week.start), []).append(week)
-
-    chart_years = {}
-    values = [week.net_gbp for week in profile.weeks if not week.partial and week.net_gbp is not None]
-    if values:
-        low, high = min(values), max(values)
-        span = high - low
-        for year, weeks in years.items():
-            points = []
-            for week in weeks:
-                if week.partial or week.net_gbp is None:
-                    continue
-                relative = (week.net_gbp - low) / span if span else Decimal("0.5")
-                points.append({
-                    "week": week,
-                    "x": round(70 + (week.number - 1) * 10, 1),
-                    "y": round(160 - float(relative) * 120, 1),
-                })
-            chart_years[year] = points
-    else:
-        low = high = None
-
     previous_pairs = []
     seasonal_pairs = []
     for row in comparisons:
@@ -510,13 +662,24 @@ def time_patterns(extract_id: int):
         "Previous week": score_forecasts(previous_pairs),
         "Same financial week last year": score_forecasts(seasonal_pairs),
     }
+    all_lags, without_outliers = summarize_lag_profile(profile.weeks)
+    lag_profile_data = {
+        "lags": [item.lag for item in all_lags],
+        "all": [item.correlation for item in all_lags],
+        "all_pairs": [item.pairs for item in all_lags],
+        "without_outliers": [item.correlation for item in without_outliers],
+        "without_outliers_pairs": [item.pairs for item in without_outliers],
+    }
     return render_template(
         "forecasting/time_patterns.html", title="Time patterns and lags",
-        extract=extract, years=years, chart_years=chart_years, low=low, high=high,
-        heatmap=seasonal_heatmap(years),
+        extract=extract, years=years, table_year=selected_year, table_weeks=selected_weeks,
+        last_week=last_week,
+        week_counts=week_counts, heatmap=heatmap, seasonality_chart=seasonality_chart,
+        seasonality_profile_data=seasonality_profile_data,
         weeks_by_number={year: {week.number: week for week in weeks} for year, weeks in years.items()},
-        lags=lags, sensitivity=sensitivity,
-        comparisons=comparisons, scores=scores, rules=RULES,
+        lag_rows=zip(lags, sensitivity),
+        lag_profile_data=lag_profile_data,
+        comparisons=comparisons, scores=scores,
     )
 
 
@@ -987,9 +1150,13 @@ def forecast_monitoring():
         build_forecast_monitoring(actual_extract)
         if actual_extract else {"entries": [], "summaries": [], "cohorts": [], "fields_available": False}
     )
+    try:
+        focus = monitoring_focus(monitoring, request.args.get("group"), request.args.get("lead"))
+    except ValueError as exc:
+        abort(400, description=str(exc))
     return render_template(
         "forecasting/forecast_monitoring.html", title="Forecast monitoring",
-        extract=actual_extract, extracts=extracts, monitoring=monitoring,
+        extract=actual_extract, extracts=extracts, monitoring=monitoring, focus=focus,
     )
 
 
@@ -1003,14 +1170,24 @@ def business_events():
     editing = db.session.get(ForecastBusinessEvent, edit_id) if edit_id else None
     if edit_id and (editing is None or editing.retired_at is not None):
         abort(404)
-    extract_id = request.args.get("extract_id", type=int)
+    return _business_events_page(editing, request.args.get("extract_id", type=int))
+
+
+def _business_events_page(
+    editing: ForecastBusinessEvent | None, extract_id: int | None, form=None,
+):
+    can_manage = current_user.has_permission("manage_planning")
+    events = ForecastBusinessEvent.query.order_by(
+        ForecastBusinessEvent.start_date.desc(), ForecastBusinessEvent.id.desc(),
+    ).all()
     return render_template(
         "forecasting/business_events.html", title="Business events",
-        events=ForecastBusinessEvent.query.order_by(
-            ForecastBusinessEvent.start_date.desc(), ForecastBusinessEvent.id.desc(),
-        ).all(),
-        editing=editing, types=EVENT_TYPES, scopes=SCOPES, options=event_scope_options(),
-        can_manage=current_user.has_permission("manage_planning"), extract_id=extract_id,
+        active_events=[event for event in events if event.retired_at is None],
+        retired_events=[event for event in events if event.retired_at is not None],
+        replaced_ids={event.supersedes_id for event in events if event.supersedes_id is not None},
+        editing=editing, form=form,
+        types=EVENT_TYPES, scopes=SCOPES, options=event_scope_options() if can_manage else {},
+        can_manage=can_manage, extract_id=extract_id,
     )
 
 
@@ -1025,14 +1202,30 @@ def business_event_save():
     previous = db.session.get(ForecastBusinessEvent, edit_id) if edit_id else None
     if edit_id and previous is None:
         abort(404)
+    return_extract = request.form.get("return_extract", type=int)
+    extract_id = request.form.get("extract_id", type=int)
+    coverage_return = None
+    if return_extract and not previous:
+        ForecastDataExtract.query.get_or_404(return_extract)
+        coverage_return = url_for(
+            "forecasting.intake_history", extract_id=return_extract,
+            year=request.form.get("return_year", type=int), _anchor="coverage-actions",
+        )
     try:
         save_event(request.form, current_user.id, previous=previous)
     except ValidationError as exc:
         db.session.rollback()
         flash(str(exc), "warning")
-        return redirect(url_for("forecasting.business_events", edit=edit_id))
-    flash("Business event saved. Previous runs remain unchanged.", "success")
-    return redirect(url_for("forecasting.business_events"))
+        if coverage_return:
+            return redirect(coverage_return)
+        if previous is not None and previous.retired_at is not None:
+            return redirect(url_for("forecasting.business_events", extract_id=extract_id))
+        return _business_events_page(previous, extract_id, request.form), 400
+    if coverage_return:
+        flash("Shutdown recorded. The week now counts as zero intake in new forecasts.", "success")
+        return redirect(coverage_return)
+    flash("Event updated." if previous else "Event added.", "success")
+    return redirect(url_for("forecasting.business_events", extract_id=extract_id))
 
 
 @forecasting_bp.post("/business-events/<int:event_id>/retire")
@@ -1047,8 +1240,8 @@ def business_event_retire(event_id: int):
         db.session.rollback()
         flash(str(exc), "warning")
     else:
-        flash("Event retired; its history and previous runs remain unchanged.", "success")
-    return redirect(url_for("forecasting.business_events"))
+        flash("Event retired and moved to history.", "success")
+    return redirect(url_for("forecasting.business_events", extract_id=request.form.get("extract_id", type=int)))
 
 
 @forecasting_bp.post("/experiments/<int:extract_id>/tuning")
@@ -1209,7 +1402,8 @@ def _latest_extract_reviews(extract_id: int):
 def _extract_review_counts(extract_id: int) -> dict[str, int]:
     return dict(_latest_extract_reviews(extract_id).with_entities(
         ForecastDataDecision.status, func.count(),
-    ).group_by(ForecastDataDecision.status).all())
+    ).join(ForecastDataRecord, ForecastDataRecord.id == ForecastDataDecision.record_id)
+    .filter(has_review_findings()).group_by(ForecastDataDecision.status).all())
 
 
 def _finding_review_counts(extract_id: int) -> dict[str, int]:
@@ -1218,7 +1412,8 @@ def _finding_review_counts(extract_id: int) -> dict[str, int]:
         _latest_extract_reviews(extract_id).with_entities(
             elements.c.value, func.count(),
         ).join(ForecastDataRecord, ForecastDataRecord.id == ForecastDataDecision.record_id)
-        .join(elements, true()).group_by(elements.c.value).all()
+        .join(elements, true()).filter(elements.c.value.notin_(sorted(RETIRED_REVIEW_RULES)))
+        .group_by(elements.c.value).all()
     )
 
 
@@ -1251,10 +1446,10 @@ def source_correction_worklist(extract_id: int, status: str):
     label, filename = _WORKLISTS[status]
     extract = ForecastDataExtract.query.get_or_404(extract_id)
     finding = request.args.get("finding", "")
-    if finding and finding not in extract.summary["rules"]:
+    if finding and (finding in RETIRED_REVIEW_RULES or finding not in extract.summary["rules"]):
         abort(400, description="Choose an available finding type.")
     gbp_group = _gbp_review_group(finding, request.args, strict=True)
-    filters = []
+    filters = [has_review_findings()]
     if finding:
         filters.append(finding_matches(finding))
     if gbp_group is not None:
@@ -1294,7 +1489,7 @@ def source_correction_worklist(extract_id: int, status: str):
         writer.writerow(map(safe_cell, (
             extract.reference, record.id,
             *(record.data.get(key) for key in ("order_num", "order_line", "rel_num", "job_num", "assembly_seq", "order_date")),
-            "; ".join(extract.summary["rules"][rule] for rule in record.findings),
+            "; ".join(extract.summary["rules"][rule] for rule in review_findings(record.findings)),
             label, decision.rationale if decision else "", decision.reviewed_at.isoformat() if decision else "",
             record.data.get("req_date"),
         )))
@@ -1314,7 +1509,7 @@ def source_correction_worklist(extract_id: int, status: str):
 def data_extract_finding_reviews(extract_id: int):
     extract = ForecastDataExtract.query.get_or_404(extract_id)
     finding = request.form.get("finding", "")
-    if not finding or finding not in extract.summary["rules"]:
+    if not finding or finding in RETIRED_REVIEW_RULES or finding not in extract.summary["rules"]:
         abort(400, description="Choose one saved finding type.")
     gbp_group = _gbp_review_group(finding, request.form, strict=True)
     scope = request.form.get("scope")
@@ -1357,11 +1552,11 @@ def data_extract(extract_id: int):
     year = _week_year(request.args)
     if "week" in request.args and not _week_in_extract(extract, investigation_week, year):
         abort(400, description="Choose a week covered by the saved extract.")
-    scope = request.args.get("scope", "findings")
+    scope = request.args.get("scope", "unreviewed")
     if scope not in _REVIEW_SCOPES:
         abort(400, description="Choose an available record filter.")
     finding = request.args.get("finding", "")
-    if finding and finding not in extract.summary["rules"]:
+    if finding and (finding in RETIRED_REVIEW_RULES or finding not in extract.summary["rules"]):
         abort(400, description="Choose an available finding type.")
     records = ForecastDataRecord.query.filter_by(extract_id=extract.id)
     release = None
@@ -1385,7 +1580,7 @@ def data_extract(extract_id: int):
             row_exclusion_suggestion_ids(extract, latest_row_exclusions(extract.id))
         ))
     elif scope != "all":
-        records = records.filter_by(has_findings=True)
+        records = records.filter(has_review_findings())
     if scope == "unreviewed":
         records = records.filter(~ForecastDataRecord.decisions.any())
     elif scope in DECISION_STATUSES:
@@ -1470,6 +1665,8 @@ def data_extract(extract_id: int):
         "forecasting/data_extract.html",
         title="Review data",
         extract=extract,
+        review_summary=review_summary(extract),
+        review_findings={record.id: review_findings(record.findings) for record in pagination.items},
         records=pagination,
         page_size_param=page_size_param,
         page_sizes=(25, 50, MAX_PAGE_REVIEWS),
@@ -1708,73 +1905,69 @@ def weekly_intake(extract_id: int):
     years = {}
     selected_year = None
     compare_years = []
-    chart_years = {}
-    chart_low = chart_high = None
     fields = extract.source_settings.get("fields", ())
     names: dict[str, set[str]] = {}
+    chart = None
+    shutdowns: dict[date, str] = {}
     if REQUIRED_FIELDS.issubset(fields):
-        history = explore_intake_history(
-            _intake_records(extract.id), extract.captured_at.date(),
-            period=extract.order_period,
-        )
+        history = _intake_history(extract)
         years = _intake_years(history.weeks)
-        available_years = {str(year): year for year in years}
-        requested_years = request.args.getlist("compare_year")
-        if any(year not in available_years for year in requested_years):
-            abort(400, description="Choose comparison years covered by this extract.")
-        if requested_years:
-            compare_years = sorted({available_years[year] for year in requested_years}, reverse=True)
-        elif request.args.get("compare") == "all":
-            compare_years = sorted(years, reverse=True)
+        # Years holding only partial edge weeks have nothing to show or compare.
+        years = {
+            year: weeks for year, weeks in years.items() if any(not week.partial for week in weeks)
+        } or years
         if "year" in request.args:
             selected_year = request.args.get("year", type=int)
             if selected_year not in years:
                 abort(400, description="Choose a financial year covered by this extract.")
         elif years:
             selected_year = 2026 if 2026 in years else max(years)
+        available_years = {str(year): year for year in years}
+        requested_years = request.args.getlist("compare_year")
+        if any(year not in available_years for year in requested_years):
+            abort(400, description="Choose comparison years covered by this extract.")
+        if request.args.get("compare") == "all":
+            requested_years = list(available_years)
+        compare_years = sorted(
+            {available_years[year] for year in requested_years} - {selected_year}, reverse=True,
+        )
         if selected_year is not None:
-            profile = explore_weekly_intake(
-                _intake_records(extract.id, names if "customer_name" in fields else None),
-                extract.captured_at.date(),
-                mix_axes=available_mix_axes(fields), year=selected_year,
-                period=extract.order_period,
-            )
+            profile, names = _year_intake(extract, selected_year, fields)
+            names = dict(names)
+            shutdowns = _shutdown_names(history.weeks)
+            chart = {
+                "selected": selected_year,
+                "years": {
+                    year: [
+                        {
+                            "week": week.number, "start": week.start.isoformat(), "end": week.end.isoformat(),
+                            "gbp": float(week.net_gbp) if week.net_gbp is not None
+                            else 0.0 if week.start in shutdowns and not week.releases else None,
+                            "orders": week.orders, "releases": week.included,
+                            "flagged": bool(week.exceptions), "partial": week.partial,
+                            "shutdown": shutdowns.get(week.start) if week.net_gbp is None else None,
+                            "investigate": bool(week.releases),
+                        }
+                        for week in years[year]
+                    ]
+                    for year in [selected_year, *compare_years]
+                },
+                "investigate": url_for(
+                    "forecasting.investigate_week", extract_id=extract.id, week_number=0, year=0,
+                ),
+                "styles": {year: index for index, year in enumerate(sorted(years, reverse=True))},
+            }
         else:
             profile = history
-        if compare_years:
-            values = [
-                week.net_gbp for year in compare_years for week in years[year]
-                if not week.partial and week.net_gbp is not None
-            ]
-            if values:
-                chart_low, chart_high = min(min(values), Decimal(0)), max(max(values), Decimal(0))
-                span = chart_high - chart_low
-                for year in compare_years:
-                    chart_years[year] = [
-                        {
-                            "week": week,
-                            "x": round(70 + (week.number - 1) * 10, 1),
-                            "y": round(160 - float((week.net_gbp - chart_low) / span if span else Decimal("0.5")) * 120, 1),
-                        }
-                        for week in years[year] if not week.partial and week.net_gbp is not None
-                    ]
-    chart_scale = None
-    if profile is not None:
-        magnitudes = [
-            abs(week.net_gbp) for week in profile.weeks if week.net_gbp is not None
-        ]
-        if magnitudes:
-            chart_scale = max(magnitudes) or 1
     mix_summaries = summarize_mix(profile) if profile is not None else {}
     customer_names = _customer_names(mix_summaries.get("Customer"), "customer_name" in fields, names)
-    activity = []
     concentration = customer_concentration(profile) if profile is not None else []
-    if profile is not None:
-        activity = [
-            (week, week.net_gbp / week.orders if week.orders else None)
-            for week in profile.weeks if not week.partial and week.net_gbp is not None
+    if chart is not None:
+        chart["concentration"] = [
+            {"week": week.number, "share": float(share) if share is not None and 0 <= share <= 100 else None,
+             "flagged": bool(week.exceptions)}
+            for week, share, _, _ in concentration
         ]
-    averages = [average for _, average in activity if average is not None]
     return render_template(
         "forecasting/weekly_intake.html",
         title="Weekly intake",
@@ -1786,18 +1979,14 @@ def weekly_intake(extract_id: int):
         customer_names_captured="customer_name" in fields,
         calendar=f"SOI {selected_year}" if selected_year is not None else CALENDAR,
         rules=RULES,
-        chart_scale=chart_scale,
         years=years,
+        year_totals=yearly_totals(years),
+        week_ranges=week_ranges,
         selected_year=selected_year,
         compare_years=compare_years,
         year_styles={year: index for index, year in enumerate(sorted(years, reverse=True))},
-        chart_years=chart_years,
-        chart_low=chart_low,
-        chart_high=chart_high,
-        activity=activity,
-        activity_scale=max((week.included for week, _ in activity), default=0) or 1,
-        average_low=min(min(averages), Decimal(0)) if averages else None,
-        average_high=max(max(averages), Decimal(0)) if averages else None,
+        chart=chart,
+        shutdown_names=shutdowns,
         concentration=concentration,
         customer_captured="Customer" in available_mix_axes(fields),
     )
@@ -1863,7 +2052,7 @@ def customer_changes(extract_id: int):
                     if item["eligible"] else {},
                 })
     return render_template(
-        "forecasting/customer_changes.html", title="Customer changes and coverage",
+        "forecasting/customer_changes.html", title="Customer changes",
         extract=extract, controls=controls, choices=customer_choices(rows), review=review, error=error,
         runs=runs, run=run, chart=chart, low=low, high=high,
         can_manage=current_user.has_permission("manage_planning"),
@@ -1882,10 +2071,7 @@ def weekly_distribution(extract_id: int):
     selected_year = None
     fields = extract.source_settings.get("fields", ())
     if REQUIRED_FIELDS.issubset(fields):
-        history = explore_intake_history(
-            _intake_records(extract.id), extract.captured_at.date(),
-            period=extract.order_period,
-        )
+        history = _intake_history(extract)
         years = _intake_years(history.weeks)
         year_distributions = {
             year: summarize_weekly_distribution(weeks) for year, weeks in years.items()
@@ -1901,32 +2087,61 @@ def weekly_distribution(extract_id: int):
     distribution = None
     chart_points = []
     chart_min = chart_midpoint = chart_max = median_y = None
+    lower_fence_y = upper_fence_y = None
+    chart_ticks = []
+    max_week_number = 0
     if profile is not None:
         distribution = year_distributions.get(selected_year)
         if distribution is None:
             distribution = summarize_weekly_distribution(profile.weeks)
         if distribution.chart_weeks:
-            values = [week.net_gbp for week in distribution.chart_weeks]
+            weeks = sorted(distribution.chart_weeks, key=lambda week: week.number)
+            values = [week.net_gbp for week in weeks]
+            max_week_number = max((week.number for week in profile.weeks if not week.partial), default=1)
+            chart_ticks = sorted({week for week in (1, 13, 26, 39, max_week_number) if week <= max_week_number})
+
+            unflagged_values = [
+                week.net_gbp for week in weeks if not week.exceptions
+            ]
+            lower_fence = upper_fence = None
+            if len(unflagged_values) >= 4:
+                first_quartile, _, third_quartile = quantiles(
+                    unflagged_values, n=4, method="inclusive",
+                )
+                fence_width = Decimal("1.5") * (third_quartile - first_quartile)
+                lower_fence = first_quartile - fence_width
+                upper_fence = third_quartile + fence_width
+
             chart_min, chart_max = min(values), max(values)
-            chart_midpoint = (chart_min + chart_max) / 2
+            chart_min = min(chart_min, lower_fence) if lower_fence is not None else chart_min
+            chart_max = max(chart_max, upper_fence) if upper_fence is not None else chart_max
             span = chart_max - chart_min
-            for index, week in enumerate(distribution.chart_weeks):
-                position = index / max(len(distribution.chart_weeks) - 1, 1)
-                relative_value = (week.net_gbp - chart_min) / span if span else Decimal("0.5")
+            if not span:
+                padding = max(abs(chart_min) * Decimal("0.1"), Decimal(1))
+                chart_min -= padding
+                chart_max += padding
+                span = chart_max - chart_min
+            chart_midpoint = (chart_min + chart_max) / 2
+
+            def y_position(value):
+                return round(218 - float((value - chart_min) / span) * 176, 1)
+
+            for week in weeks:
+                relative_week = (week.number - 1) / max(max_week_number - 1, 1)
                 chart_points.append({
-                    "x": round(76 + float(position) * 536, 1),
-                    "y": round(172 - float(relative_value) * 136, 1),
+                    "x": round(72 + relative_week * 576, 1),
+                    "y": y_position(week.net_gbp),
                     "week": week.number,
                     "value": week.net_gbp,
                     "outlier": week.number in distribution.outlier_weeks,
                     "quality_flagged": bool(week.exceptions),
                 })
+            if lower_fence is not None and upper_fence is not None:
+                lower_fence_y = y_position(lower_fence)
+                upper_fence_y = y_position(upper_fence)
             summary = distribution.unflagged_statistics
             if summary is not None:
-                relative_median = (
-                    (summary.median - chart_min) / span if span else Decimal("0.5")
-                )
-                median_y = round(172 - float(relative_median) * 136, 1)
+                median_y = y_position(summary.median)
 
     return render_template(
         "forecasting/distribution.html",
@@ -1939,6 +2154,10 @@ def weekly_distribution(extract_id: int):
         chart_midpoint=chart_midpoint,
         chart_max=chart_max,
         median_y=median_y,
+        lower_fence_y=lower_fence_y,
+        upper_fence_y=upper_fence_y,
+        chart_ticks=chart_ticks,
+        max_week_number=max_week_number,
         calendar=f"SOI {selected_year}" if selected_year is not None else CALENDAR,
         selected_year=selected_year,
         year_distributions=year_distributions,
@@ -2099,7 +2318,7 @@ def data_record_review(record_id: int):
     if scope not in _REVIEW_SCOPES:
         abort(400, description="Choose an available record filter.")
     finding = request.form.get("finding", "")
-    if finding and finding not in extract.summary["rules"]:
+    if finding and (finding in RETIRED_REVIEW_RULES or finding not in extract.summary["rules"]):
         abort(400, description="Choose an available finding type.")
     gbp_group = _gbp_review_group(finding, request.form)
     try:
@@ -2183,6 +2402,12 @@ def data_extract_reviews(extract_id: int):
 @permission_required("view_planning")
 @permission_required("manage_planning")
 def data_extract_confirm_suggestions(extract_id: int):
+    extract = ForecastDataExtract.query.get_or_404(extract_id)
+    scope = request.form.get("scope", "unreviewed")
+    finding = request.form.get("finding", "")
+    if scope not in _REVIEW_SCOPES or (finding and finding not in review_summary(extract)["rules"]):
+        abort(400, description="Choose an available review filter.")
+    gbp_group = _gbp_review_group(finding, request.form)
     selections = []
     try:
         for value in request.form.getlist("suggestion"):
@@ -2204,9 +2429,12 @@ def data_extract_confirm_suggestions(extract_id: int):
     except ValidationError as exc:
         flash(str(exc), "danger")
     else:
-        flash(f"Confirmed {count} previously reviewed row(s). No source values were changed.", "success")
+        flash(f"Applied {count} previous decision(s).", "success")
     return redirect(url_for(
-        "forecasting.data_extract", extract_id=extract_id, scope="unreviewed",
+        "forecasting.data_extract", extract_id=extract_id,
+        scope=scope, finding=finding, gbp_group=gbp_group,
+        release=request.form.get("release", type=int),
+        week=request.form.get("week", type=int), year=request.form.get("year", type=int),
         page=request.form.get("page", 1, type=int),
         per_page=request.form.get("per_page", type=int), _anchor="saved-records",
     ))

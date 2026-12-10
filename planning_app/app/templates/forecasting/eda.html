@@ -1,9 +1,9 @@
 {% extends "forecasting/_base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block tool_page_header %}
-<header class="mb-4">
+<header class="ai-page-header">
   <h1 class="h3 mb-1">Explore intake</h1>
-  <p class="text-muted mb-0">Check coverage before interpreting weekly value and customer demand.</p>
+  <p class="text-muted mb-0">Work through the pages in order, starting with coverage.</p>
 </header>
 {% endblock %}
 {% block content %}
@@ -15,42 +15,36 @@
     <a class="btn btn-primary" href="{{ url_for('forecasting.data_readiness', _anchor='saved-extracts') }}">Saved data &amp; checks</a>
   </div></section>
   {% elif not has_weekly %}
-  <div class="alert alert-warning">This extract lacks the fields needed for weekly analysis. Choose a newer extract; live values are not used to fill missing data.</div>
+  <div class="alert alert-warning" role="alert">This extract is missing required weekly analysis fields. Choose a newer saved extract.</div>
   <a class="btn btn-primary" href="{{ url_for('forecasting.data_readiness', _anchor='saved-extracts') }}">Choose another extract</a>
   {% else %}
-  <section class="card border-primary mb-4"><div class="card-body p-4">
-    <h2 class="h5">Start with coverage</h2>
-    <p>Check which weeks have usable data and where values are missing or excluded.</p>
-    <a class="btn btn-primary" href="{{ url_for('forecasting.intake_history', extract_id=extract.id) }}">Check coverage</a>
-  </div></section>
-  <div class="row row-cols-1 row-cols-md-3 g-3 mb-4">
+  <ol class="row row-cols-1 row-cols-md-3 g-3 mb-4 list-unstyled">
     {% set tools = [
-      ('Weekly intake', 'Compare net order value, order and release activity.', url_for('forecasting.weekly_intake', extract_id=extract.id), true),
-      ('Product and customer mix', 'See which products and customers contribute and how concentration changes.', url_for('forecasting.weekly_intake', extract_id=extract.id, _anchor='mix-heading'), captured_mix),
-      ('Unusual weeks', 'Investigate high or low weeks and compare their impact.', url_for('forecasting.weekly_distribution', extract_id=extract.id), true),
-      ('Time patterns and lags', 'Explore a seasonality heatmap, lag relationships and seasonal benchmarks.', url_for('forecasting.time_patterns', extract_id=extract.id), true),
-      ('Feature decisions', 'Record candidate inputs, evidence and cutoff availability.', url_for('forecasting.feature_decisions', extract_id=extract.id), true)
+      ('Coverage', 'Check which weeks have usable data and where values are missing or excluded.', url_for('forecasting.intake_history', extract_id=extract.id)),
+      ('Weekly intake', 'Compare net order value, activity, customer concentration and mix.', url_for('forecasting.weekly_intake', extract_id=extract.id)),
+      ('Unusual weeks', 'Open high or low weeks and review what drove them.', url_for('forecasting.weekly_distribution', extract_id=extract.id)),
+      ('Time patterns and lags', 'Compare years on a seasonality heatmap, trends and lag charts.', url_for('forecasting.time_patterns', extract_id=extract.id)),
+      ('Customer changes', 'Compare customer sets before and after a business change.', url_for('forecasting.customer_changes', extract_id=extract.id)),
+      ('Feature decisions', 'Record which inputs to test, defer or reject.', url_for('forecasting.feature_decisions', extract_id=extract.id))
     ] %}
-    {% for name, description, href, available in tools %}
-    <div class="col">
-      {% if available %}<a class="card ai-nav-card h-100 text-decoration-none" href="{{ href }}">{% else %}<article class="card h-100">{% endif %}
+    {% for name, description, href in tools %}
+    <li class="col">
+      <a class="card ai-nav-card h-100 text-decoration-none{% if loop.first %} border-primary{% endif %}" href="{{ href }}">
         <div class="card-body">
-          <h2 class="h5">{{ name }}</h2>
-          <p class="small text-muted">{{ description }}</p>
-          {% if available %}<span class="text-primary">Open <i class="bi bi-arrow-right" aria-hidden="true"></i></span>{% else %}<span class="badge text-bg-secondary">Not captured</span>{% endif %}
+          <h2 class="h5"><span class="badge {{ 'text-bg-primary' if loop.first else 'text-bg-secondary' }} me-2">{{ loop.index }}</span>{{ name }}</h2>
+          <p class="small text-muted mb-2">{{ description }}</p>
+          <span class="text-primary">{{ 'Start here' if loop.first else 'Open' }} <i class="bi bi-arrow-right" aria-hidden="true"></i></span>
         </div>
-      {% if available %}</a>{% else %}</article>{% endif %}
-    </div>
+      </a>
+    </li>
     {% endfor %}
-  </div>
-  <p class="small text-muted">Weekly intake, mix and unusual weeks can be viewed by financial year. Coverage and time patterns include years in the saved period.</p>
-  <a href="{{ url_for('forecasting.business_events') }}">Next: business calendar <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+  </ol>
   {% endif %}
   {% if extract %}
   <details class="card mt-4">
-    <summary class="card-header">Details and planned analysis</summary>
+    <summary class="card-header">Saved data details</summary>
     <div class="card-body">
-      <p class="small text-muted">Captured {{ extract.captured_at | utcfmt('uk-datetime') }}. Analysis uses saved observations, not live orders or historical month-end snapshots.</p>
+      <p class="small text-muted">Captured {{ extract.captured_at | utcfmt('uk-datetime') }}. Analysis uses this saved extract.</p>
       <p class="small text-muted">{{ captured_mix | length }} of {{ mix_axes | length }} dimensions captured.</p>
       <a class="small d-inline-block mb-2" href="{{ url_for('forecasting.data_extract', extract_id=extract.id) }}">Review extract findings</a>
     </div>

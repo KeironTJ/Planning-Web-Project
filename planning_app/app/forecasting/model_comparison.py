@@ -7,8 +7,11 @@
 3. Models: same week last year (baseline), SARIMA with a shutdown flag, and gradient boosting
    on week of year, same week last year and the shutdown flag. SARIMA and gradient boosting
    also run as separate "+ promotion" variants with a flag for recorded promotion weeks.
-4. Scores: MAE, RMSE, WAPE, bias, skill versus baseline, MAPE and weeks within 10% of actual.
-5. Issue: refit each model on every completed week and save the next 12 weeks for monitoring.
+4. Scores: MAE, RMSE, WAPE, 4-week total WAPE, bias, skill versus baseline, MAPE and weeks
+   within 10% of actual.
+5. Likely range: plus or minus the 80th-percentile absolute hold-out error of non-shutdown weeks.
+   The hit rate checks each hold-out week against a range built from the other weeks only.
+6. Issue: refit each model on every completed week and save the next 12 weeks for monitoring.
 """
 
 import json
@@ -28,6 +31,8 @@ from .weekly_intake import explore_intake_history, financial_year, financial_yea
 
 HORIZON = 12
 BAND = 0.10
+BLOCK = 4
+RANGE = 0.80
 COHORT = "Weekly forecast"
 MODELS = {
     "last_year": "Same week last year",
@@ -38,6 +43,7 @@ MODELS = {
 }
 SARIMA_ORDER = (1, 0, 1)
 SARIMA_SEASONAL = (1, 1, 0, 52)
+BOOSTING_PARAMS = {"n_estimators": 200, "learning_rate": 0.05, "max_depth": 2, "random_state": 0}
 
 
 @dataclass
@@ -169,7 +175,7 @@ def forecast_boosting(history, filled, targets, promotion: bool = False) -> list
     ]
     if len(pairs) < 52:
         raise ValidationError("Gradient boosting needs at least a year of weeks with a usable week last year.")
-    model = GradientBoostingRegressor(n_estimators=200, learning_rate=0.05, max_depth=2, random_state=0)
+    model = GradientBoostingRegressor(**BOOSTING_PARAMS)
     model.fit([features for features, _ in pairs], [actual for _, actual in pairs])
     rows = [_features(target, lookup, promotion) for target in targets]
     return [
@@ -191,8 +197,8 @@ def scores(pairs: list[tuple[float | None, float]]) -> dict:
     pairs = [(forecast, actual) for forecast, actual in pairs if forecast is not None]
     if not pairs:
         return {
-            "weeks": 0, "mae": None, "rmse": None, "wape": None, "bias": None, "skill": None,
-            "mape": None, "within": 0, "band_weeks": 0,
+            "weeks": 0, "mae": None, "rmse": None, "wape": None, "bias": None, "bias_pct": None,
+            "skill": None, "mape": None, "within": 0, "band_weeks": 0,
         }
     errors = [forecast - actual for forecast, actual in pairs]
     nonzero = [(forecast, actual) for forecast, actual in pairs if actual]
@@ -203,11 +209,45 @@ def scores(pairs: list[tuple[float | None, float]]) -> dict:
         "rmse": math.sqrt(sum(error * error for error in errors) / len(errors)),
         "wape": 100 * sum(abs(error) for error in errors) / actual_volume if actual_volume else None,
         "bias": sum(errors) / len(errors),
+        "bias_pct": 100 * sum(errors) / actual_volume if actual_volume else None,
         "skill": None,
         "mape": 100 * sum(abs(f - a) / abs(a) for f, a in nonzero) / len(nonzero) if nonzero else None,
         "within": sum(1 for f, a in nonzero if abs(f - a) <= BAND * abs(a)),
         "band_weeks": len(nonzero),
     }
+
+
+def block_wape(values: list[float | None], test: list[Week]) -> float | None:
+    """WAPE on complete 4-week totals; blocks with a missing forecast or unusable week are skipped."""
+    errors = volume = 0.0
+    for start in range(0, len(test) - BLOCK + 1, BLOCK):
+        block = list(zip(values[start:start + BLOCK], test[start:start + BLOCK]))
+        if any(forecast is None or week.actual is None for forecast, week in block):
+            continue
+        actual = sum(week.actual for _, week in block)
+        errors += abs(sum(forecast for forecast, _ in block) - actual)
+        volume += abs(actual)
+    return 100 * errors / volume if volume else None
+
+
+def _quantile(values: list[float], share: float) -> float:
+    ordered = sorted(values)
+    return ordered[max(math.ceil(share * len(ordered)) - 1, 0)]
+
+
+def likely_range(values: list[float | None], test: list[Week]) -> dict | None:
+    """Half-width of an 80% range from hold-out errors, with a leave-one-week-out hit rate."""
+    errors = [
+        abs(forecast - week.actual) for forecast, week in zip(values, test)
+        if forecast is not None and week.actual is not None and not week.shutdown
+    ]
+    if len(errors) < 2:
+        return None
+    hits = sum(
+        1 for index, error in enumerate(errors)
+        if error <= _quantile(errors[:index] + errors[index + 1:], RANGE)
+    )
+    return {"half_width": _quantile(errors, RANGE), "hits": hits, "weeks": len(errors)}
 
 
 def _run(history: list[Week], targets: list[Week]) -> dict[str, dict]:
@@ -232,6 +272,8 @@ def compare(extract: ForecastDataExtract, events=None) -> dict:
         result["scores"] = scores([
             (forecast, week.actual) for forecast, week in zip(result["values"], test) if week.actual is not None
         ])
+        result["scores"]["block_wape"] = block_wape(result["values"], test)
+        result["range"] = likely_range(result["values"], test)
     baseline_values = results["last_year"]["values"]
     baseline_actuals = {
         week.start: (forecast, week.actual)
@@ -251,7 +293,8 @@ def compare(extract: ForecastDataExtract, events=None) -> dict:
         result["scores"]["skill"] = (
             100 * (baseline_mae - model_mae) / baseline_mae if baseline_mae else None
         )
-    return {"series": series, "history": history, "test": test, "results": results}
+    events = snapshot_events() if events is None else events
+    return {"series": series, "history": history, "test": test, "results": results, "events": events}
 
 
 _CACHE: dict[tuple, dict] = {}

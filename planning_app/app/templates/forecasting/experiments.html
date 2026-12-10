@@ -6,15 +6,12 @@
   <div class="d-flex gap-2 align-items-center">
     {% if extract %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id) }}">Model research</a>{% endif %}
     <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.experiment_history') }}">Performance history</a>
-    <span class="badge text-bg-warning">Development only</span>
   </div>
 </div>
 {% endblock %}
 {% block content %}
 <div class="container-fluid pb-4">
-  <div class="alert alert-warning">
-    <strong>Development evidence only.</strong> Compare next-week net GBP predictions. These results are not issued forecasts or proof of future performance.
-  </div>
+  <p class="text-muted">Run a comparison, select a method and review its next-week errors.</p>
   {% if not extract %}
   <section class="card"><div class="card-body">
     <p>No saved extract is available. Save data before comparing models.</p>
@@ -63,7 +60,7 @@
     <h2 class="h5">Run {{ run.id }} &middot; {{ extract.reference }}</h2>
     <p class="mb-1">Completed {{ run.finished_at | utcfmt('uk-datetime') }} &middot; {{ result.completed_weeks }} completed weeks &middot; {{ result.unavailable_weeks | length }} unavailable &middot; {{ result.quality_flagged_weeks | length }} quality-flagged</p>
     <details><summary>Calculation details and model settings</summary>
-      <p class="small mt-2">Results are reconstructed from one extract, not a historical as-of backtest or untouched holdout. Missing and partial weeks are not zero. IQR outliers are identified retrospectively; excluding them tests sensitivity, not source corrections.</p>
+      <p class="small mt-2">Uses this saved extract. Missing and partial weeks are excluded. Sensitivity selections show results with selected week types removed.</p>
       <p class="small mt-2 mb-1">Extract SHA-256: <code class="text-break">{{ run.extract_hash }}</code></p>
       <p class="small mb-1">{{ result.analysis_rules }} &middot; Python {{ result.python }} &middot; scikit-learn {{ result.scikit_learn }} &middot; statsmodels {{ result.statsmodels }}</p>
       <ul class="small">{% for name, value in result.settings.items() %}<li>{{ name }}: {{ value }}</li>{% endfor %}</ul>

@@ -154,6 +154,103 @@ class Benchmark:
     bias: Decimal
 
 
+def summarize_seasonal_profile(
+    years: dict[int, list[IntakeWeek]],
+) -> list[dict[str, object]]:
+    """Summarize typical weekly GBP and within-year indexed values across years."""
+    usable_by_year = {
+        year: [
+            week for week in weeks
+            if not week.partial and week.net_gbp is not None and not week.exceptions
+        ]
+        for year, weeks in years.items()
+    }
+    medians = {
+        year: median(week.net_gbp for week in weeks)
+        for year, weeks in usable_by_year.items() if weeks
+    }
+    week_count = max((week.number for weeks in years.values() for week in weeks), default=0)
+
+    def summary(values: list[Decimal]) -> dict[str, Decimal | int | None]:
+        if not values:
+            return {"median": None, "lower": None, "upper": None, "count": 0}
+        ordered = sorted(values)
+        if len(ordered) == 1:
+            lower = upper = ordered[0]
+        else:
+            lower, _, upper = quantiles(ordered, n=4, method="inclusive")
+        return {
+            "median": median(ordered),
+            "lower": lower,
+            "upper": upper,
+            "count": len(ordered),
+        }
+
+    result = []
+    for number in range(1, week_count + 1):
+        pounds = []
+        indexed = []
+        for year, weeks in usable_by_year.items():
+            week = next((week for week in weeks if week.number == number), None)
+            if week is None:
+                continue
+            pounds.append(week.net_gbp)
+            midpoint = medians.get(year)
+            if midpoint is not None and midpoint > 0:
+                indexed.append(Decimal(100) * week.net_gbp / midpoint)
+        result.append({
+            "week": number,
+            "gbp": summary(pounds),
+            "ratio": summary(indexed),
+        })
+    return result
+
+
+def _lag_relationships(
+    weeks: Sequence[IntakeWeek], lag_values: Iterable[int],
+) -> tuple[list[LagRelationship], list[LagRelationship]]:
+    usable = {
+        week.start: week for week in weeks
+        if not week.partial and week.net_gbp is not None and not week.exceptions
+    }
+    years: defaultdict[int, list[IntakeWeek]] = defaultdict(list)
+    for week in weeks:
+        years[financial_year(week.start)].append(week)
+    outliers = {
+        week.start for year_weeks in years.values()
+        for number in summarize_weekly_distribution(year_weeks).outlier_weeks
+        for week in year_weeks if week.number == number
+    }
+
+    def relationships(excluded: set[date]) -> list[LagRelationship]:
+        values = {
+            start: week.net_gbp for start, week in usable.items()
+            if start not in excluded and week.net_gbp is not None
+        }
+        results = []
+        for lag in lag_values:
+            pairs = [
+                (float(value), float(values[start - lag * WEEK]))
+                for start, value in values.items() if start - lag * WEEK in values
+            ]
+            coefficient = None
+            if len(pairs) >= 3:
+                actual, prior = zip(*pairs)
+                if len(set(actual)) > 1 and len(set(prior)) > 1:
+                    coefficient = correlation(actual, prior)
+            results.append(LagRelationship(lag, len(pairs), coefficient))
+        return results
+
+    return relationships(set()), relationships(outliers)
+
+
+def summarize_lag_profile(
+    weeks: Sequence[IntakeWeek],
+) -> tuple[list[LagRelationship], list[LagRelationship]]:
+    """Compare exact calendar lags from one to 52 weeks, with outlier sensitivity."""
+    return _lag_relationships(weeks, range(1, 53))
+
+
 def score_forecasts(pairs: list[tuple[Decimal, Decimal]]) -> Benchmark | None:
     """Score (forecast, actual) pairs with positive bias denoting overforecast."""
     if not pairs:
@@ -176,33 +273,7 @@ def summarize_time_patterns(
         week.start: week for week in weeks
         if not week.partial and week.net_gbp is not None and not week.exceptions
     }
-    years: defaultdict[int, list[IntakeWeek]] = defaultdict(list)
-    for week in weeks:
-        years[financial_year(week.start)].append(week)
-    outliers = {
-        week.start for year_weeks in years.values()
-        for number in summarize_weekly_distribution(year_weeks).outlier_weeks
-        for week in year_weeks if week.number == number
-    }
-
-    def relationships(excluded: set[date]) -> list[LagRelationship]:
-        values = {
-            start: week.net_gbp for start, week in usable.items()
-            if start not in excluded and week.net_gbp is not None
-        }
-        results = []
-        for lag in (1, 2, 4, 52):
-            pairs = [
-                (float(value), float(values[start - lag * WEEK]))
-                for start, value in values.items() if start - lag * WEEK in values
-            ]
-            coefficient = None
-            if len(pairs) >= 3:
-                actual, prior = zip(*pairs)
-                if len(set(actual)) > 1 and len(set(prior)) > 1:
-                    coefficient = correlation(actual, prior)
-            results.append(LagRelationship(lag, len(pairs), coefficient))
-        return results
+    all_lags, outlier_sensitivity = _lag_relationships(weeks, (1, 2, 4, 52))
 
     by_year_week = {(financial_year(week.start), week.number): week for week in usable.values()}
     comparisons = []
@@ -211,7 +282,7 @@ def summarize_time_patterns(
         prior_year = by_year_week.get((financial_year(target.start) - 1, target.number))
         if previous is not None and prior_year is not None and prior_year.start < target.start:
             comparisons.append(SeasonalBenchmark(target, previous, prior_year))
-    return relationships(set()), relationships(outliers), comparisons
+    return all_lags, outlier_sensitivity, comparisons
 
 
 def available_mix_axes(fields: Iterable[str]) -> tuple[str, ...]:
@@ -369,6 +440,60 @@ def seasonal_heatmap(years: dict[int, list[IntakeWeek]]) -> dict[int, tuple[Deci
         } if midpoint is not None and midpoint > 0 else {}
         result[year] = (midpoint, ratios)
     return result
+
+
+@dataclass(frozen=True)
+class YearTotal:
+    year: int
+    weeks: int
+    net_gbp: Decimal
+    orders: int
+    average_gbp: Decimal | None
+    compared_weeks: tuple[int, ...] = ()
+    current_gbp: Decimal | None = None
+    previous_gbp: Decimal | None = None
+    growth: Decimal | None = None
+
+
+def week_ranges(numbers: Iterable[int]) -> str:
+    ranges: list[list[int]] = []
+    for number in sorted(numbers):
+        if ranges and number == ranges[-1][1] + 1:
+            ranges[-1][1] = number
+        else:
+            ranges.append([number, number])
+    return ", ".join(str(a) if a == b else f"{a}–{b}" for a, b in ranges)
+
+
+def yearly_totals(years: dict[int, list[IntakeWeek]]) -> list[YearTotal]:
+    """Total complete, unflagged weeks per year; growth compares the same weeks in both years."""
+    usable = {
+        year: {
+            week.number: week for week in weeks
+            if not week.partial and week.net_gbp is not None and not week.exceptions
+        }
+        for year, weeks in years.items()
+    }
+    results = []
+    for year in sorted(usable, reverse=True):
+        current = usable[year]
+        net = sum((week.net_gbp for week in current.values()), Decimal(0))
+        previous = usable.get(year - 1, {})
+        common = tuple(sorted(current.keys() & previous.keys()))
+        now_gbp = sum((current[n].net_gbp for n in common), Decimal(0)) if common else None
+        then_gbp = sum((previous[n].net_gbp for n in common), Decimal(0)) if common else None
+        results.append(YearTotal(
+            year=year,
+            weeks=len(current),
+            net_gbp=net,
+            orders=sum(week.orders for week in current.values()),
+            average_gbp=net / len(current) if current else None,
+            compared_weeks=common,
+            current_gbp=now_gbp,
+            previous_gbp=then_gbp,
+            growth=100 * (now_gbp - then_gbp) / then_gbp if then_gbp is not None and then_gbp > 0 else None,
+        ))
+    return results
 
 
 def _order_date(value: object) -> date | None:

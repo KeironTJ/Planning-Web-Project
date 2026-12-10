@@ -3,6 +3,7 @@
 {% block head_layout %}
 {{ super() }}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/ai_tools.css') }}">
+<script src="{{ url_for('static', filename='js/ai_tools.js') }}" defer></script>
 {% endblock %}
 
 {% block body_attrs %} class="ai-workspace"{% endblock %}
@@ -10,11 +11,11 @@
 {% block page_header %}
 {% set endpoint = request.endpoint %}
 {% set active_stage = 'overview' %}
-{% if endpoint in ('forecasting.data_readiness', 'forecasting.data_extract', 'forecasting.intake_history', 'forecasting.nonpositive_gbp') %}
+{% if endpoint in ('forecasting.data_readiness', 'forecasting.data_extract', 'forecasting.nonpositive_gbp') %}
   {% set active_stage = 'readiness' %}
 {% elif endpoint == 'forecasting.model_classifications' %}
   {% set active_stage = 'categories' %}
-{% elif endpoint in ('forecasting.eda', 'forecasting.weekly_intake', 'forecasting.weekly_distribution', 'forecasting.time_patterns', 'forecasting.feature_decisions', 'forecasting.investigate_week', 'forecasting.customer_changes') %}
+{% elif endpoint in ('forecasting.eda', 'forecasting.intake_history', 'forecasting.weekly_intake', 'forecasting.weekly_distribution', 'forecasting.time_patterns', 'forecasting.feature_decisions', 'forecasting.investigate_week', 'forecasting.customer_changes') %}
   {% set active_stage = 'eda' %}
 {% elif endpoint == 'forecasting.business_events' %}
   {% set active_stage = 'calendar' %}
@@ -97,7 +98,10 @@
   {% endif %}
 </div>
 {% if extract.derived_from_id %}
-<div class="alert alert-warning small">This is an adjusted, retrospective extract derived from <a href="{{ url_for('forecasting.data_extract', extract_id=extract.derived_from_id) }}">the original capture</a>. Adjustments may not have been known at historical forecast dates.</div>
+<p class="small text-muted">Adjusted from <a href="{{ url_for('forecasting.data_extract', extract_id=extract.derived_from_id) }}">the original capture</a>. Open Data &amp; checks to review applied adjustments.</p>
+{% endif %}
+{% if active_stage == 'eda' and endpoint != 'forecasting.workflow_todo' and has_weekly | default(true) %}
+{% include "forecasting/_analysis_nav.html" %}
 {% endif %}
 {% endif %}
 {% block tool_page_header %}{% endblock %}

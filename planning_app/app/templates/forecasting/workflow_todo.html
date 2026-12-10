@@ -18,7 +18,6 @@
         {% for task in tasks %}<li class="list-group-item">{{ task }}</li>{% endfor %}
       </ol>
       </details>
-      <p class="text-muted small">This browser step is not available yet. No example results are shown as evidence.</p>
       <a class="btn btn-primary" href="{{ url_for('forecasting.eda', extract_id=extract_id) if eda_stage else url_for('forecasting.dashboard', extract_id=extract_id) }}">{{ 'Back to explore intake' if eda_stage else 'Back to overview' }}</a>
     </div>
   </section>

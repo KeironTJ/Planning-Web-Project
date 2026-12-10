@@ -5,7 +5,7 @@
   <div class="card-body">
     <h2 id="extract-notes" class="h5">Business notes</h2>
 {% endif %}
-    <p class="small text-muted">Record the explanation, financial week and supporting evidence. Notes apply to this extract, cannot be edited or deleted, and do not change totals or flags.</p>
+    <p class="small text-muted">Record the business explanation, financial week and supporting evidence. Notes are permanent; add a new note for updates.</p>
     {% for note in notes %}
     <div class="border-top py-2">
       <div class="small text-muted">{{ note.author.username if note.author else "Author unavailable" }} &middot; {{ note.created_at | utcfmt('uk-datetime') }}</div>
@@ -20,7 +20,7 @@
       <input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">
       {% if note_week is defined %}<input type="hidden" name="week" value="{{ note_week }}">{% endif %}
       {% if week_year is defined and week_year is not none %}<input type="hidden" name="year" value="{{ week_year }}">{% endif %}
-      <label for="extract-note-body" class="form-label">Add a note (no customer or personal details)</label>
+      <label for="extract-note-body" class="form-label">Add a business note</label>
       {% if note_week is defined %}<p class="small text-muted mb-1">This note will be labelled {{ calendar }} week {{ note_week }} and remain visible with the extract notes.</p>{% endif %}
       <textarea id="extract-note-body" name="body" class="form-control mb-2" rows="2" maxlength="{{ 2000 - (note_prefix | default('') | length) }}" required></textarea>
       <button type="submit" class="btn btn-sm btn-outline-primary">Add note</button>

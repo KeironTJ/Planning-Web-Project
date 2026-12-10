@@ -1,25 +1,24 @@
 {% extends "forecasting/_base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block tool_page_header %}
-<div class="d-flex justify-content-between flex-wrap align-items-center gap-2 pt-2 pb-1 mb-3 border-bottom">
-  <h1 class="h3 mb-0">{{ title }}</h1>
-  <div class="d-flex flex-wrap gap-2">
-    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('forecasting.intake_history', extract_id=extract.id) }}">Back to coverage</a>
-    <a class="btn btn-sm btn-primary" href="#extract-notes">{{ 'Record an explanation' if can_manage else 'View explanations' }}</a>
+<header class="ai-page-header d-flex justify-content-between flex-wrap align-items-start gap-2">
+  <div>
+    <h1 class="h3 mb-1">{{ title }}</h1>
+    <p class="text-muted mb-0">{{ calendar }} &middot; {{ week.start | uk_date }} to {{ week.end | uk_date }}</p>
   </div>
-</div>
+  <a class="btn btn-sm btn-primary" href="#extract-notes">{{ 'Record an explanation' if can_manage else 'View explanations' }}</a>
+</header>
 {% endblock %}
 {% block content %}
 <div class="container-fluid pb-4">
-  <p class="small text-muted">{{ calendar }} &middot; {{ week.start | uk_date }} to {{ week.end | uk_date }}</p>
-  {% if week.partial %}<p class="alert alert-warning">Partial week: review the saved releases, but do not use this as a completed week.</p>{% endif %}
+  {% if week.partial %}<p class="alert alert-warning" role="status">Partial week. Review the releases captured so far.</p>{% endif %}
   {% if is_outlier %}
-  <div class="alert alert-warning">Unusual weekly value, not a confirmed data error. Check contributors and record the business explanation.</div>
+  <p class="small text-muted">Unusual weekly value. Check contributors and record the business explanation.</p>
   {% endif %}
   {% if week.exceptions %}
   <div class="alert alert-warning">
     <strong>Incomplete: {{ week.exceptions }} release{{ 's' if week.exceptions != 1 else '' }} excluded.</strong>
-    Review the excluded releases below. Accepted evidence does not reinstate a release or clear this weekly flag.
+    Review the excluded releases below. Apply corrections through a separate adjusted extract.
   </div>
   {% endif %}
   <section class="card mb-3" aria-labelledby="week-summary">
@@ -37,7 +36,7 @@
   <details class="card mb-3" open>
     <summary class="card-header fw-semibold" id="week-contributors">Largest product and customer contributors</summary>
     <div class="card-body">
-      <p class="text-muted small">Included releases only. Each dimension is a separate breakdown; do not add them together.</p>
+      <p class="text-muted small">Each dimension is a separate view of the same included releases.</p>
       <div class="row g-3">
         {% for axis in mix_axes %}
         {% set summary = mix_summaries.get(axis) %}
@@ -136,7 +135,7 @@
     <summary class="card-header">Calculation details</summary>
     <div class="card-body small text-muted">
       Analysis rules: {{ rules }}. Saved observations use the same release-level calculation as the weekly chart and CLI.
-      Multiple jobs or assemblies are not additional demand. Reviews and notes do not change the extract.
+      Jobs and assemblies are grouped into releases.
       Missing or conflicting order dates cannot be assigned to a week; review extract-wide date issues separately.
       Missing and conflicting product labels retain their GBP but are not assigned to a category.
     </div>

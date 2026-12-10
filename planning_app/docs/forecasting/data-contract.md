@@ -547,8 +547,15 @@ GBP values. From `va05-local-v2`, sharing a release key is not itself a
 finding; conflicting main-row quantities/values still are. Reviewers can
 open all saved rows for a release to compare jobs and assemblies without
 aggregating them. Earlier extracts retain their original checks and evidence.
-Order-level received-date conflicts span saved releases.
+From `va05-local-v6`, missing and conflicting order-received dates and missing
+UOM are not review findings. The captured fields remain available for context.
+Older snapshots retain their original findings and hashes, but review pages,
+counts, worklists and review eligibility ignore these three retired checks.
+Adjusted extracts recalculate the remaining checks under the current version.
 Review outcomes append evidence without altering findings or source values.
+The review page defaults to unreviewed rows. An explicit **Use previous
+decision** action saves a matching earlier outcome and evidence; the previous
+decision is not applied merely by viewing or selecting its row.
 New saved reviews include the observed VA05 model and display its current
 classification for context; older reviews without a captured model are not
 backfilled from mutable operational data. These current labels are not

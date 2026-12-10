@@ -750,7 +750,8 @@ def test_ai_workflow_distinguishes_available_tools_from_planned_stages(
     assert client.get("/ai-tools/workflow/monitoring").status_code == 302
     experiment = client.get("/ai-tools/workflow/experiments")
     assert experiment.status_code == 200
-    assert "Development evidence only" in experiment.get_data(as_text=True)
+    assert "Run a comparison, select a method" in experiment.get_data(as_text=True)
+    assert "Development evidence only" not in experiment.get_data(as_text=True)
     assert "Saved data &amp; checks" in experiment.get_data(as_text=True)
     assert client.get("/ai-tools/workflow/unknown").status_code == 404
 
@@ -762,7 +763,7 @@ def test_category_editor_and_model_select_use_database_categories(client, planne
     html = client.get(PAGE).get_data(as_text=True)
     assert "Edit categories" in html
     assert 'data-category-dialog aria-labelledby="category-dialog-title"' in html
-    assert "Labels organise product review; they do not set forecasting rules." in html
+    assert "Use these labels to organise product review." in html
     assert "Manage model categories" not in html
     assert "Covers &amp; Accessories" in html
     assert f'value="{category.id}" selected>' in html
@@ -782,7 +783,7 @@ def test_category_editor_and_model_select_use_database_categories(client, planne
     assert "Saved assignments" in html
     assert "Current snapshot records" in html
     assert "Saved assignments can include model names or the blank-name group" in html
-    assert "These labels do not train forecasting models." in html
+    assert "These labels do not train forecasting models." not in html
     assert "full_unit" not in html
     assert "cover_only" not in html
 

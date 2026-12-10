@@ -2,38 +2,78 @@
 {% block title %}{{ title }}{% endblock %}
 {% block tool_page_header %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom pt-2 pb-2 mb-3">
-  <h1 class="h3 mb-0">Forecast monitoring</h1>
-  <div class="d-flex gap-2">
-    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.dashboard') }}">Weekly forecast</a>
+  <div><h1 class="h3 mb-1">Forecast monitoring</h1><p class="text-muted mb-0">Compare issued forecasts with completed weekly intake.</p></div>
+  <div class="d-flex flex-wrap gap-2">
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.weekly_forecast') }}">Back to forecast</a>
     <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.issued_forecasts', extract_id=extract.id if extract else none) }}">Issued forecast log</a>
   </div>
 </div>
 {% endblock %}
 {% block content %}
 <div class="container-fluid pb-4">
-  <div class="alert alert-warning">
-    Cohort forecasts are scored per issue lead; manual entries use the latest entry for each method and target week. Actuals come only from the selected saved extract; incomplete, missing and quality-flagged weeks are not scored or treated as zero, except recorded company-wide shutdown weeks with no releases.
-  </div>
   {% if extracts %}
-  <form method="get" class="d-flex flex-wrap align-items-end gap-2 mb-3">
+  <section class="card mb-3"><div class="card-body">
+  <h2 class="h5">Focus</h2>
+  <form method="get" id="monitoring-focus" class="d-flex flex-wrap align-items-end gap-3">
+    {% if focus.groups %}
     <div>
-      <label class="form-label small" for="actual_extract_id">Actuals extract</label>
+      <label class="form-label small" for="monitoring-group">Forecast group</label>
+      <select class="form-select form-select-sm" id="monitoring-group" name="group">
+        {% for group in focus.groups %}<option value="{{ group }}"{% if group == focus.group %} selected{% endif %}>{{ group or 'Manual forecasts' }}</option>{% endfor %}
+      </select>
+    </div>
+    {% endif %}
+    {% if focus.leads %}
+    <div>
+      <label class="form-label small" for="monitoring-lead">Lead time</label>
+      <select class="form-select form-select-sm" id="monitoring-lead" name="lead">
+        {% for lead in focus.leads %}<option value="{{ lead }}"{% if lead == focus.lead %} selected{% endif %}>{{ lead }} days before target week</option>{% endfor %}
+      </select>
+    </div>
+    {% endif %}
+    <div>
+      <label class="form-label small" for="actual_extract_id">Actuals extract (captured UTC)</label>
       <select class="form-select form-select-sm" id="actual_extract_id" name="actual_extract_id">
         {% for item in extracts %}
-        <option value="{{ item.id }}"{% if extract and item.id == extract.id %} selected{% endif %}>{{ item.reference }} · {{ item.captured_at | utcfmt('uk-datetime') }}</option>
+        <option value="{{ item.id }}"{% if extract and item.id == extract.id %} selected{% endif %}>{{ item.reference }} · {{ item.captured_at.strftime('%d/%m/%Y %H:%M') }}</option>
         {% endfor %}
       </select>
     </div>
-    <button class="btn btn-sm btn-outline-primary" type="submit">Compare</button>
+    <button class="btn btn-sm btn-primary" type="submit">Update view</button>
   </form>
+  <p class="small text-muted mt-2 mb-0">{% if focus.lead is not none %}Showing forecasts issued {{ focus.lead }} days before the target week.{% else %}Manual forecasts use the latest entry per method and target week, with varying lead times.{% endif %} Choose a newer actuals extract as weeks complete.</p>
+  </div></section>
   {% endif %}
   {% if not extract %}
   <p>No saved extract is available to use as actuals.</p>
   {% else %}
-  <p class="small text-muted">Actuals extract: <strong>{{ extract.reference }}</strong>, captured {{ extract.captured_at | utcfmt('uk-datetime') }}. SHA-256: <code class="text-break">{{ extract.content_hash }}</code>{% if extract.derived_from_id %}<br>This is an adjusted extract; its retrospective changes may affect actual values.{% endif %}</p>
+  <details class="ai-help mb-3"><summary>Actuals data details</summary><p class="small text-muted mt-2 mb-0"><strong>{{ extract.reference }}</strong>, captured {{ extract.captured_at | utcfmt('uk-datetime') }}{% if extract.derived_from_id %} &middot; Adjusted data{% endif %}. SHA-256: <code class="text-break">{{ extract.content_hash }}</code></p></details>
   {% if not monitoring.fields_available %}
   <div class="alert alert-danger">This extract does not contain the required weekly GBP fields. No forecasts can be scored against it.</div>
   {% endif %}
+  <div class="row g-3 mb-3" aria-label="Forecast entry status">
+    {% for label, count in [('Scored', focus.counts.scored), ('Awaiting actuals', focus.counts.pending), ('Needs data review', focus.counts.excluded)] %}
+    <div class="col-12 col-sm-4"><div class="card h-100"><div class="card-body py-3"><div class="small text-muted">{{ label }}</div><strong class="h3">{{ count }}</strong><span class="small text-muted ms-2">forecast entries</span></div></div></div>
+    {% endfor %}
+  </div>
+  {% if focus.counts.excluded %}
+  <div class="alert alert-warning">Review {{ focus.counts.excluded }} excluded forecast entries in <a href="#monitoring-records">Weekly records</a>. <a href="{{ url_for('forecasting.data_extract', extract_id=extract.id) }}">Open data review</a>.</div>
+  {% endif %}
+  {% if focus.entries %}
+  <section class="card mb-3"><div class="card-body">
+    <h2 class="h5">Forecast and actual intake</h2>
+    <p class="small text-muted">Choose methods to compare. Actuals appear only for completed, usable weeks.</p>
+    <fieldset id="monitoring-methods" class="mb-3"><legend class="small fw-semibold">Chart methods</legend><div class="d-flex flex-wrap gap-3" id="monitoring-method-options"></div></fieldset>
+    <p id="monitoring-chart-status" class="small" role="status">{% if not focus.counts.scored %}Awaiting completed actuals. Issued forecasts are shown below.{% else %}Compare the weekly forecasts with actual intake.{% endif %}</p>
+    <div class="ai-chart-frame"><canvas id="monitoring-intake-chart" role="img" aria-label="Weekly issued forecasts and actual intake in GBP. Exact values are in Weekly records."></canvas></div>
+    <h3 class="h5 mt-4">Weekly forecast error</h3>
+    <p class="small text-muted">Positive = overforecast. Negative = underforecast. Only scored entries are shown.</p>
+    {% if focus.counts.scored %}
+    <div class="ai-chart-frame ai-chart-frame-sm"><canvas id="monitoring-error-chart" role="img" aria-label="Weekly forecast error in GBP. Exact values are in Weekly records."></canvas></div>
+    {% else %}<p class="text-muted">Awaiting completed actuals.</p>{% endif %}
+    <a class="small d-inline-block mt-2" href="#monitoring-records">View exact weekly values</a>
+  </div></section>
+  {% else %}<p>No issued forecasts have been recorded for this selection. <a href="{{ url_for('forecasting.weekly_forecast') }}">Open forecast</a>.</p>{% endif %}
   {% macro accuracy_cells(row) %}
         <td class="text-end">{{ '{:,.2f}'.format(row.mae) if row.mae is not none else '—' }}</td>
         <td class="text-end">{{ '{:.2f}%'.format(row.wape) if row.wape is not none else '—' }}</td>
@@ -43,14 +83,17 @@
         <td class="text-end">{{ row.zero_actual_weeks }}</td>
   {% endmacro %}
   {% set accuracy_heads %}<th class="text-end">MAE GBP</th><th class="text-end">WAPE</th><th class="text-end">Bias GBP</th><th class="text-end">Within 10%</th><th class="text-end">Over / under &gt;10%</th><th class="text-end">Zero-actual weeks</th>{% endset %}
-  <p class="small text-muted">MAE is average absolute GBP error. WAPE is total absolute error divided by total absolute actuals. Positive bias means overforecast. "Within 10%" counts weeks with a nonzero actual where |forecast − actual| ≤ 10% of actual. A week with no releases inside a recorded company-wide shutdown event is scored as a zero actual: it counts in MAE, WAPE error and bias but not in the 10% denominator.</p>
-  {% for cohort in monitoring.cohorts %}
+  <details class="ai-help mb-3"><summary>How to read the scores</summary>
+    <p class="small mt-2 mb-0">Lower MAE and WAPE mean smaller errors. Positive bias means overforecast; negative means underforecast. Within 10% counts nonzero-actual weeks within the tolerance. Recorded company-wide shutdown weeks with no releases count as zero actuals; incomplete, missing and quality-flagged weeks are excluded.</p>
+  </details>
+  <details class="ai-help mb-3"><summary>Accuracy scores and comparison</summary>
+  {% for cohort in [focus.cohort] if cohort %}
   <section class="card mb-3"><div class="card-body">
     <h2 class="h5">Cohort {{ cohort.name }}</h2>
-    <p class="small text-muted">Each issue lead is scored separately; a target forecast at several leads is never pooled. The primary lead is used for the paired comparison.</p>
+    <p class="small text-muted">Scores for the selected lead time.</p>
     <div class="table-responsive"><table class="table table-sm table-striped align-middle">
       <thead><tr><th>Method</th><th class="text-end">Lead days</th><th class="text-end">Scored</th><th class="text-end">Pending</th><th class="text-end">Excluded</th>{{ accuracy_heads }}</tr></thead>
-      <tbody>{% for row in cohort.rows %}
+      <tbody>{% for row in cohort.rows if row.issue_lead_days == focus.lead %}
       <tr{% if row.primary %} class="table-primary"{% endif %}>
         <th>{{ row.method }}</th>
         <td class="text-end">{{ row.issue_lead_days }}{% if row.primary %} (primary){% endif %}</td>
@@ -62,9 +105,9 @@
       {% endfor %}</tbody>
     </table></div>
     {% set comparison = cohort.paired_comparison %}
-    {% if comparison %}
+    {% if comparison and focus.primary %}
     <h3 class="h6 mt-3">Paired prospective comparison</h3>
-    <p class="small text-muted">Compares only shared eligible target weeks for <strong>{{ comparison.candidate_method }}</strong> and <strong>{{ comparison.benchmark_method }}</strong> at one fixed issue lead. The 95% interval resamples circular 8-week calendar blocks 2,000 times with a fixed seed; a negative WAPE difference favors Combined. It is evidence for review, not operational approval.</p>
+    <p class="small text-muted">Compare <strong>{{ comparison.candidate_method }}</strong> with <strong>{{ comparison.benchmark_method }}</strong> on shared weeks at the same lead. A negative WAPE difference favours {{ comparison.candidate_method }}.</p>
     <p class="mb-1"><strong>Paired eligible weeks:</strong> {{ comparison.paired_weeks }}{% if comparison.issue_lead_days is not none %} · <strong>Issue lead:</strong> {{ comparison.issue_lead_days }} days{% endif %}</p>
     {% if comparison.candidate_wape is not none %}
     <p class="mb-1"><strong>Combined WAPE:</strong> {{ '{:.2f}%'.format(comparison.candidate_wape) }} · <strong>Same-week-last-year WAPE:</strong> {{ '{:.2f}%'.format(comparison.benchmark_wape) }} · <strong>Difference:</strong> {{ '{:+.2f}'.format(comparison.difference) }} percentage points</p>
@@ -85,7 +128,7 @@
     {% endif %}
   </div></section>
   {% endfor %}
-  {% if monitoring.summaries %}
+  {% if monitoring.summaries and not focus.cohort %}
   <section class="card mb-3"><div class="card-body">
     <h2 class="h5">Manually recorded forecasts by method</h2>
     <p class="small text-muted">Uses the latest manual entry for each method and target week, whatever its lead. Manual entries are not part of any paired comparison.</p>
@@ -103,27 +146,34 @@
     </table></div>
   </div></section>
   {% endif %}
-  <section class="card"><div class="card-body">
-    <h2 class="h5">Issued forecasts scored</h2>
-    <p class="small text-muted">Earlier re-issues remain in the issued forecast log. Cohort entries are listed per issue lead; manual entries show the latest per method and week. No model is automatically selected or promoted.</p>
+  </details>
+  <section class="card" id="monitoring-records"><div class="card-body">
+    <h2 class="h5">Weekly records</h2>
+    <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+      <label class="small" for="monitoring-status">Show</label>
+      <select class="form-select form-select-sm w-auto" id="monitoring-status">
+        <option value="all">All entries</option><option value="scored">Scored</option><option value="pending">Awaiting actuals</option><option value="excluded">Needs data review</option>
+      </select>
+      <span class="small text-muted" id="monitoring-record-count" role="status">{{ focus.entries | length }} entries</span>
+    </div>
     <div class="table-responsive"><table class="table table-sm table-striped align-middle">
-      <thead><tr><th>Target week</th><th>Cohort</th><th>Method</th><th>Issued UTC</th><th class="text-end">Lead days</th><th class="text-end">Forecast GBP</th><th class="text-end">Actual GBP</th><th class="text-end">Error GBP</th><th>Status</th><th>Source</th></tr></thead>
-      <tbody>{% for entry in monitoring.entries %}
-      <tr>
+      <thead><tr><th>Target week</th><th>Method</th><th class="text-end">Forecast GBP</th><th class="text-end">Actual GBP</th><th class="text-end">Error GBP</th><th>Status</th><th>Evidence</th></tr></thead>
+      <tbody>{% for entry in focus.entries %}
+      <tr data-monitoring-state="{{ entry.state }}">
         <th>{{ entry.target_week_start | uk_date }}</th>
-        <td>{{ entry.cohort or 'Manual' }}</td>
         <td>{{ entry.method }}</td>
-        <td>{{ entry.issued_at | utcfmt('uk-datetime') }}</td>
-        <td class="text-end">{{ entry.issue_lead_days }}</td>
         <td class="text-end">{{ '{:,.2f}'.format(entry.forecast_gbp) }}</td>
         <td class="text-end">{{ '{:,.2f}'.format(entry.actual_gbp) if entry.actual_gbp is not none else '—' }}</td>
         <td class="text-end">{{ '{:+,.2f}'.format(entry.error_gbp) if entry.error_gbp is not none else '—' }}</td>
-        <td>{{ entry.status }}</td>
-        <td><span>Extract {{ entry.source_extract_id }}</span>{% if entry.experiment_id %}<div class="small text-muted">Run {{ entry.experiment_id }}</div>{% endif %}<code class="small text-break">{{ entry.extract_hash }}</code></td>
+        <td><span class="badge {{ 'bg-success' if entry.state == 'scored' else 'bg-warning text-dark' if entry.state == 'excluded' else 'bg-secondary' }}">{{ 'Scored' if entry.state == 'scored' else 'Needs data review' if entry.state == 'excluded' else 'Awaiting actuals' }}</span><div class="small mt-1">{{ entry.status }}</div></td>
+        <td><details><summary class="small">Source</summary><div class="small mt-2">Issued {{ entry.issued_at | utcfmt('uk-datetime') }}<br>Lead days: {{ entry.issue_lead_days }}<br>Extract {{ entry.source_extract_id }}{% if entry.experiment_id %}<br>Run {{ entry.experiment_id }}{% endif %}</div><code class="small text-break">{{ entry.extract_hash }}</code></details></td>
       </tr>
-      {% else %}<tr><td colspan="10">No issued forecasts have been recorded.</td></tr>{% endfor %}</tbody>
+      {% else %}<tr><td colspan="7">No issued forecasts have been recorded.</td></tr>{% endfor %}
+      <tr id="monitoring-no-matches" hidden><td colspan="7">No entries match this status.</td></tr></tbody>
     </table></div>
   </div></section>
   {% endif %}
 </div>
+<script id="monitoring-chart-data" type="application/json">{{ focus.chart | tojson }}</script>
+<script defer src="{{ url_for('static', filename='js/modules/forecast_monitoring.js') }}"></script>
 {% endblock %}

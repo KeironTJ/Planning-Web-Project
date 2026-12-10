@@ -21,6 +21,16 @@
       {% set test = comparison.test %}
       <p class="small text-muted">Trained on weeks up to {{ comparison.history[-1].start | uk_date }}. Tested on {{ test[0].start | uk_date }} to {{ test[-1].start | uk_date }}.</p>
       {% set ranked = comparison.results.items() | rejectattr('1.scores.mae', 'none') | sort(attribute='1.scores.mae') | list %}
+      {% if ranked %}{% set best_key = ranked[0][0] %}{% set best = ranked[0][1].scores %}
+      <div class="row row-cols-1 row-cols-sm-2 row-cols-xl-3 g-3 ai-metrics mb-3">
+        <div class="col"><div class="border rounded h-100"><div class="small text-muted">Most accurate model (lowest MAE)</div><div class="fw-semibold">{{ models[best_key] }}</div><div class="small text-muted">{{ '{:,.0f}'.format(best.mae) }} GBP/week average error</div></div></div>
+        <div class="col"><div class="border rounded h-100"><div class="small text-muted">Weekly WAPE</div><div class="fs-4">{{ '{:.1f}%'.format(best.wape) if best.wape is not none else '–' }}</div><div class="small text-muted">{{ best.weeks }} scored weeks</div></div></div>
+        <div class="col"><div class="border rounded h-100"><div class="small text-muted">{{ block }}-week total WAPE</div><div class="fs-4">{{ '{:.1f}%'.format(best.block_wape) if best.block_wape is not none else '–' }}</div><div class="small text-muted">error on planning-sized totals</div></div></div>
+        <div class="col"><div class="border rounded h-100"><div class="small text-muted">Skill vs same week last year</div><div class="fs-4 {% if best.skill is not none and best.skill > 0 %}text-success{% elif best.skill is not none and best.skill < 0 %}text-danger{% endif %}">{{ '{:+.1f}%'.format(best.skill) if best.skill is not none else '–' }}</div><div class="small text-muted">% less weekly error than the baseline</div></div></div>
+        <div class="col"><div class="border rounded h-100"><div class="small text-muted">Bias</div><div class="fs-4">{{ '{:+.1f}%'.format(best.bias_pct) if best.bias_pct is not none else '–' }}</div><div class="small text-muted">{% if best.bias is not none %}{{ '{:+,.0f}'.format(best.bias) }} GBP/week{% if best.bias %} ({{ 'over' if best.bias > 0 else 'under' }}){% endif %}{% endif %}</div></div></div>
+      </div>
+      {% if best_key == 'last_year' %}<p class="small"><strong>Same week last year has the lowest average error.</strong></p>{% endif %}
+      {% endif %}
       <div class="table-responsive"><table class="table table-sm align-middle">
         <caption>Hold-out scores, company weekly net GBP</caption>
         <thead><tr><th>Model</th><th class="text-end">MAE GBP</th><th class="text-end">RMSE GBP</th><th class="text-end">WAPE</th><th class="text-end">Bias GBP</th><th class="text-end">Skill vs baseline</th><th class="text-end">MAPE</th><th class="text-end">Weeks within {{ (band * 100) | round | int }}%</th></tr></thead>
@@ -39,7 +49,71 @@
           {% endif %}
         </tr>{% endfor %}</tbody>
       </table></div>
-      <p class="small text-muted mb-0">WAPE is total absolute error divided by total absolute actuals. Positive bias means overforecast. Positive skill means lower MAE than same week last year; negative means worse.</p>
+      <details class="ai-help mb-3"><summary>How to read the scores</summary>
+        <dl class="row small mt-2 mb-0">
+          <dt class="col-sm-3">MAE / RMSE</dt><dd class="col-sm-9">Weekly error in GBP. Lower is better; RMSE gives more weight to large errors.</dd>
+          <dt class="col-sm-3">WAPE / MAPE</dt><dd class="col-sm-9">Error as a percentage. WAPE uses total absolute actual value; MAPE averages weekly percentages.</dd>
+          <dt class="col-sm-3">Bias</dt><dd class="col-sm-9">Positive means overforecast; negative means underforecast.</dd>
+          <dt class="col-sm-3">Skill</dt><dd class="col-sm-9">Percentage improvement in MAE over same week last year. Positive is better.</dd>
+        </dl>
+      </details>
+
+      {% set ceiling = (ranked | map(attribute='1.scores.wape') | reject('none') | max) if ranked | map(attribute='1.scores.wape') | reject('none') | list else 1 %}
+      <details class="card mb-2"><summary class="p-3 fw-semibold">{{ block }}-week totals and relative error</summary><div class="card-body pt-0">
+        <p class="small text-muted">Compare error on complete {{ block }}-week totals. Shorter bars mean lower weekly WAPE. Green: better than baseline; red: worse or equal; grey: baseline.</p>
+        <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+          <thead><tr><th>Model</th><th class="text-end">Weekly WAPE</th><th class="text-end">{{ block }}-week WAPE</th><th style="width: 40%">Relative weekly error</th></tr></thead>
+          <tbody>{% for key, result in comparison.results.items() if not result.error %}{% set s = result.scores %}<tr>
+            <th><svg width="20" height="10" aria-hidden="true"><line x1="0" y1="5" x2="20" y2="5" stroke="{{ colours[key] }}" stroke-width="3"/></svg> {{ models[key] }}</th>
+            <td class="text-end">{{ '{:.1f}%'.format(s.wape) if s.wape is not none else '–' }}</td>
+            <td class="text-end">{{ '{:.1f}%'.format(s.block_wape) if s.block_wape is not none else '–' }}</td>
+            <td>{% if s.wape is not none %}<div class="progress" role="img" aria-label="WAPE {{ '{:.1f}'.format(s.wape) }} percent" style="height: 0.75rem"><div class="progress-bar {{ 'bg-secondary' if key == 'last_year' else ('bg-success' if s.skill is not none and s.skill > 0 else 'bg-danger') }}" style="width: {{ (100 * s.wape / ceiling if ceiling > 0 else 0) | round(1) }}%"></div></div>{% endif %}</td>
+          </tr>{% endfor %}</tbody>
+        </table></div>
+      </div></details>
+
+      {% if error_chart %}
+      <details class="card mb-2"><summary class="p-3 fw-semibold">Weekly error by model</summary><div class="card-body pt-0">
+        <p class="small text-muted">Above zero: overforecast. Below zero: underforecast. Hover over a bar for its model, week and GBP error; exact values are in Test-week values below.</p>
+        <div class="ai-chart-scroll" tabindex="0" aria-label="Weekly error chart">
+        <svg class="w-100 d-block ai-wide-chart" viewBox="0 0 640 200" role="img" aria-labelledby="error-chart-title">
+          <title id="error-chart-title">Weekly forecast error in net GBP for each model across the test weeks</title>
+          <path d="M{{ error_chart.left }} {{ error_chart.top }}H{{ error_chart.right }}M{{ error_chart.left }} {{ error_chart.bottom }}H{{ error_chart.right }}" stroke="currentColor" opacity=".2"/>
+          <path d="M{{ error_chart.left }} {{ error_chart.zero }}H{{ error_chart.right }}" stroke="currentColor" opacity=".6"/>
+          <g fill="currentColor" font-size="10">
+            <text x="{{ error_chart.left - 6 }}" y="{{ error_chart.top + 3 }}" text-anchor="end">{{ '{:+,.0f}'.format(error_chart.scale) }}</text>
+            <text x="{{ error_chart.left - 6 }}" y="{{ error_chart.zero + 3 }}" text-anchor="end">0</text>
+            <text x="{{ error_chart.left - 6 }}" y="{{ error_chart.bottom + 3 }}" text-anchor="end">{{ '{:+,.0f}'.format(-error_chart.scale) }}</text>
+            <text x="{{ error_chart.left }}" y="{{ error_chart.bottom + 18 }}">{{ error_chart.first | uk_date }}</text>
+            <text x="{{ error_chart.right }}" y="{{ error_chart.bottom + 18 }}" text-anchor="end">{{ error_chart.last | uk_date }}</text>
+          </g>
+          {% for bar in error_chart.bars %}<rect x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.width }}" height="{{ bar.height }}" fill="{{ bar.colour }}"><title>{{ bar.label }}, {{ bar.week | uk_date }}: {{ '{:+,.0f}'.format(bar.error) }}</title></rect>{% endfor %}
+        </svg>
+        </div>
+        <div class="d-flex flex-wrap gap-3 small" aria-label="Error chart legend">
+          {% for key, result in comparison.results.items() if not result.error %}<span><svg width="12" height="10" aria-hidden="true"><rect width="12" height="10" fill="{{ colours[key] }}"/></svg> {{ models[key] }}</span>{% endfor %}
+        </div>
+      </div></details>
+      {% endif %}
+
+      {% set history = comparison.history %}
+      <details class="card"><summary class="p-3 fw-semibold">Data, settings and events</summary><div class="card-body pt-0 small">
+        <p><strong>Data:</strong> {{ extract.reference }}, captured {{ extract.captured_at | uk_date }}. Extract SHA-256 <code class="text-break">{{ extract.content_hash }}</code>.</p>
+        <p><strong>Training:</strong> {{ history | length }} weeks, {{ history[0].start | uk_date }} to {{ history[-1].start | uk_date }}.
+          {{ history | selectattr('actual', 'none') | list | length }} unusable weeks filled by linear interpolation for fitting;
+          {{ history | selectattr('shutdown') | list | length }} shutdown weeks; {{ history | selectattr('promotion') | list | length }} promotion weeks.</p>
+        {% set unusable = test | selectattr('actual', 'none') | list %}
+        <p><strong>Test:</strong> {{ test | length }} weeks, {{ test[0].start | uk_date }} to {{ test[-1].start | uk_date }}.
+          {% if unusable %}Not scored (unusable): {% for week in unusable %}{{ week.start | uk_date }}{{ ', ' if not loop.last }}{% endfor %}.{% else %}All weeks usable.{% endif %}
+          {{ test | selectattr('shutdown') | list | length }} shutdown weeks forecast as zero; {{ test | selectattr('promotion') | list | length }} promotion weeks.</p>
+        <ul>
+          <li><strong>{{ models.last_year }}</strong>: the matching financial week a year earlier; zero in shutdown weeks.</li>
+          <li><strong>{{ models.sarima }}</strong>: order {{ sarima_order }}, seasonal {{ sarima_seasonal }}, with a shutdown flag; the promotion variant adds a promotion flag.</li>
+          <li><strong>{{ models.boosting }}</strong>: features week of year, same week last year and shutdown flag (plus promotion flag in the variant); {% for name, value in boosting_params.items() %}{{ name }} {{ value }}{{ ', ' if not loop.last }}{% endfor %}.</li>
+        </ul>
+        <p class="mb-1"><strong>Events used ({{ events_used | length }}):</strong> company-wide shutdowns and promotions.</p>
+        <ul class="mb-0">{% for event in events_used %}<li>{{ event.name or event.event_type | capitalize }} ({{ event.event_type }}{% if event.scope_label %}, {{ event.scope_label }}{% endif %}): {{ event.start | uk_date }} to {{ event.end | uk_date }}</li>{% else %}<li>No shutdown or promotion events recorded.</li>{% endfor %}</ul>
+      </div></details>
       {% elif can_run %}
       <a class="btn btn-primary" href="{{ url_for('forecasting.weekly_forecast', run=1) }}">Compare models</a>
       <span class="small text-muted ms-2">Takes about 15 seconds.</span>
@@ -53,6 +127,7 @@
   <section class="card mb-4" aria-labelledby="chart-heading">
     <div class="card-body">
       <h2 class="h5" id="chart-heading">Actual and forecast</h2>
+      <div class="ai-chart-scroll" tabindex="0" aria-label="Actual and forecast chart">
       <svg class="w-100 d-block ai-wide-chart" viewBox="0 0 640 200" role="img" aria-labelledby="chart-title chart-desc">
         <title id="chart-title">Weekly net GBP: actual, hold-out forecasts{% if chart.issued %} and issued forecast{% endif %}</title>
         <desc id="chart-desc">Black line is actual. Coloured lines right of the dashed marker are hold-out forecasts. Dotted lines are the issued forecast.</desc>
@@ -69,6 +144,7 @@
         {% for key, colour, d in chart.lines %}<path d="{{ d }}" fill="none" stroke="{{ colour }}" stroke-width="2"/>{% endfor %}
         {% for method, colour, d in chart.issued %}<path d="{{ d }}" fill="none" stroke="{{ colour }}" stroke-width="2" stroke-dasharray="2 3"/>{% endfor %}
       </svg>
+      </div>
       <div class="d-flex flex-wrap gap-3 small" aria-label="Chart legend">
         <span><svg width="24" height="10" aria-hidden="true"><line x1="0" y1="5" x2="24" y2="5" stroke="currentColor" stroke-width="2"/></svg> Actual</span>
         {% for key, colour, d in chart.lines %}<span><svg width="24" height="10" aria-hidden="true"><line x1="0" y1="5" x2="24" y2="5" stroke="{{ colour }}" stroke-width="2"/></svg> {{ models[key] }}</span>{% endfor %}
@@ -103,6 +179,29 @@
           {% for key, label in models.items() %}<td class="text-end">{{ '{:,.0f}'.format(values[label]) if label in values else '–' }}</td>{% endfor %}
         </tr>{% endfor %}</tbody>
       </table></div>
+      {% if comparison %}{% set ranges = {} %}{% for key, result in comparison.results.items() if result.range %}{% set _ = ranges.update({key: result.range}) %}{% endfor %}
+      {% if ranges %}
+      <details class="card mb-3"><summary class="p-3 fw-semibold">Forecast range ({{ (range_share * 100) | round | int }}%)</summary><div class="card-body pt-0">
+        <p class="small text-muted">View the lower and upper GBP values for each week. Range width uses the {{ (range_share * 100) | round | int }}th-percentile test error, excluding shutdown weeks. The hit rate shows test weeks within a range calculated from the other test weeks.</p>
+        <div class="table-responsive"><table class="table table-sm align-middle">
+          <thead><tr><th>Model</th><th class="text-end">&plusmn; GBP</th><th class="text-end">Hold-out hit rate</th></tr></thead>
+          <tbody>{% for key, r in ranges.items() %}{% set rate = 100 * r.hits / r.weeks %}<tr>
+            <th>{{ models[key] }}</th>
+            <td class="text-end">{{ '{:,.0f}'.format(r.half_width) }}</td>
+            <td class="text-end"><span class="{{ 'text-success' if 70 <= rate <= 90 else 'text-warning' }}">{{ '{:.0f}%'.format(rate) }}</span> <span class="small text-muted">({{ r.hits }} of {{ r.weeks }})</span></td>
+          </tr>{% endfor %}</tbody>
+        </table></div>
+        <div class="table-responsive"><table class="table table-sm mb-0">
+          <thead><tr><th>Week starting</th>{% for key in ranges %}<th class="text-end">{{ models[key] }}</th>{% endfor %}</tr></thead>
+          <tbody>{% for week, values in issued_rows %}<tr>
+            <th>{{ week | uk_date }}</th>
+            {% for key, r in ranges.items() %}{% set label = models[key] %}
+            <td class="text-end">{% if label in values and values[label] %}{{ '{:,.0f}'.format(values[label] | float - r.half_width) }} – {{ '{:,.0f}'.format(values[label] | float + r.half_width) }}{% else %}–{% endif %}</td>
+            {% endfor %}
+          </tr>{% endfor %}</tbody>
+        </table></div>
+      </div></details>
+      {% endif %}{% endif %}
       <a class="btn btn-outline-primary" href="{{ url_for('forecasting.forecast_monitoring') }}">Monitor against actuals</a>
       {% elif not can_manage %}
       <p class="mb-0 text-muted">A planning manager issues the forecast.</p>

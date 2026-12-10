@@ -1,88 +1,115 @@
 {% extends "forecasting/_base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block tool_page_header %}
-<header class="mb-3">
+<header class="ai-page-header">
   <h1 class="h3 mb-1">{{ title }}</h1>
-  <p class="text-muted mb-0">Explore the saved weekly GBP history before deciding which inputs to test.</p>
+  <p class="text-muted mb-0">Find recurring peaks and dips, then compare two simple forecast benchmarks.</p>
 </header>
 {% endblock %}
 {% block content %}
 <div class="container-fluid pb-4">
-  {% include "forecasting/_analysis_nav.html" %}
-  <div class="alert alert-warning">Development evidence from one capture, not verified historical as-of data or an untouched holdout. Apparent patterns do not establish seasonality or forecast readiness.</div>
   <section class="card mb-3" aria-labelledby="seasonality-heading">
     <div class="card-body">
-      <h2 class="h5" id="seasonality-heading">Financial-week seasonality heatmap</h2>
-      <p class="small text-muted">Each value is weekly net GBP as a percentage of that year's median completed, observed, unflagged week. The median uses the whole available year retrospectively, not information available at a forecast cutoff. Compare similar weeks across years; differences can reflect changing prices, coverage or business conditions, not necessarily seasonality.</p>
-      <p class="small text-muted">Colour bands: <span class="badge ai-heat-band ai-heat-1">&lt;50%</span> <span class="badge ai-heat-band ai-heat-2">50% to &lt;100%</span> <span class="badge ai-heat-band ai-heat-3">100% to &lt;150%</span> <span class="badge ai-heat-band ai-heat-4">150%+</span>. Colours use unrounded values; displayed percentages are rounded. F: quality flagged; P: partial; —: unavailable or outside the extract; N: no positive median. Possible shutdowns are labelled in each cell where configured; historical closure dates are incomplete. Week 53 is absent in some financial years.</p>
+      <h2 class="h5" id="seasonality-heading">Seasonal patterns across years</h2>
+      <p class="small text-muted">Compare peaks and dips on the same financial-week axis. Use <strong>% of annual median</strong> to compare the shape of each year, or <strong>Net GBP</strong> to compare amounts.</p>
       {% if years %}
-      <div class="table-responsive" tabindex="0" aria-label="Scroll seasonality heatmap horizontally">
-        <table class="table table-bordered table-sm text-center align-middle ai-seasonality-table">
-          <caption>Relative weekly value by financial year; select an available completed week to investigate it.</caption>
-          <thead><tr><th scope="col">Year / median GBP</th>{% for number in range(1, 54) %}<th scope="col">{{ number }}</th>{% endfor %}</tr></thead>
-          <tbody>{% for year, weeks in years | dictsort(reverse=true) %}
-            {% set midpoint, ratios = heatmap[year] %}
-            <tr><th scope="row" class="text-nowrap">SOI {{ year }}<br><span class="small">{{ '{:,.2f}'.format(midpoint) if midpoint is not none else 'Unavailable' }}<br>{{ ratios | length }} indexed weeks</span></th>
-              {% for number in range(1, 54) %}
+      {% if seasonality_chart %}
+      <div class="btn-group btn-group-sm flex-wrap mb-3" role="group" aria-label="Seasonality measure">
+        {% for value, label in [('ratio', '% of annual median'), ('gbp', 'Net GBP')] %}
+        <input class="btn-check" type="radio" name="seasonality-measure" id="seasonality-{{ value }}" value="{{ value }}"{% if loop.first %} checked{% endif %}>
+        <label class="btn btn-outline-primary" for="seasonality-{{ value }}">{{ label }}</label>
+        {% endfor %}
+      </div>
+      <div class="d-flex flex-wrap gap-2 mb-3" role="group" aria-label="Seasonality years">
+        {% for series in seasonality_chart %}
+        <div>
+          <input class="btn-check" type="checkbox" id="seasonality-year-{{ series.year }}" name="seasonality-year" value="{{ series.year }}" checked>
+          <label class="btn btn-sm ai-seasonality-year" style="--ai-series-colour: var(--ai-year-{{ loop.index0 % 6 + 1 }})" for="seasonality-year-{{ series.year }}">SOI {{ series.year }}</label>
+        </div>
+        {% endfor %}
+      </div>
+      <div class="form-check form-switch mb-2">
+        <input class="form-check-input" type="checkbox" role="switch" id="seasonality-profile-toggle" checked>
+        <label class="form-check-label small" for="seasonality-profile-toggle">Show typical profile and middle 50% range for selected years</label>
+      </div>
+      <div class="ai-chart-frame"><canvas id="seasonality-chart" role="img" aria-label="Weekly seasonal patterns by financial year" data-investigate="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=0) }}"></canvas></div>
+      <div class="d-flex flex-wrap gap-3 small mt-2" aria-label="Typical seasonal profile legend">
+        <span><i class="ai-seasonality-median-key" aria-hidden="true"></i> Typical median</span>
+        <span><i class="ai-seasonality-band-key" aria-hidden="true"></i> Middle 50% of selected years</span>
+      </div>
+      <p class="small text-muted mt-2 mb-4" id="seasonality-chart-status" role="status">Complete, unflagged weeks only. Toggle years to update the median and middle 50% range.</p>
+      <script type="application/json" id="seasonality-data">{{ seasonality_chart | tojson }}</script>
+      <script type="application/json" id="seasonality-profile-data">{{ seasonality_profile_data | tojson }}</script>
+      <script type="application/json" id="lag-profile-data">{{ lag_profile_data | tojson }}</script>
+      <script src="{{ url_for('static', filename='js/modules/time_patterns_charts.js') }}" defer></script>
+      {% endif %}
+      <h3 class="h6">Financial-week seasonality heatmap</h3>
+      <p class="small text-muted">One continuous row per year. Read across for seasonal patterns, or down for the same week in different years. <strong>100%</strong> is that year's median completed, unflagged week.</p>
+      <div class="d-flex flex-wrap gap-2 small mb-3" aria-label="Share of annual median">
+        <span class="badge ai-heat-band ai-heat-1">&lt;50%</span>
+        <span class="badge ai-heat-band ai-heat-2">50% to &lt;100%</span>
+        <span class="badge ai-heat-band ai-heat-3">100% to &lt;150%</span>
+        <span class="badge ai-heat-band ai-heat-4">150%+</span>
+      </div>
+        <div class="table-responsive position-relative" tabindex="0" role="region" aria-label="Full-year seasonality heatmap">
+          <table class="table table-bordered table-sm text-center align-middle mb-0 ai-seasonality-table">
+            <caption class="visually-hidden">Financial weeks 1 to {{ last_week }} for every year</caption>
+            <thead><tr><th scope="col">SOI year</th>{% for number in range(1, last_week + 1) %}<th scope="col">{% if number in [1, 13, 26, 39, last_week] %}{{ number }}{% else %}<span class="visually-hidden">{{ number }}</span>{% endif %}</th>{% endfor %}</tr></thead>
+            <tbody>{% for year in years | sort(reverse=true) %}
+            {% set _, ratios = heatmap[year] %}
+            <tr><th scope="row" class="text-nowrap">SOI {{ year }}</th>
+              {% for number in range(1, last_week + 1) %}
               {% set week = weeks_by_number[year].get(number) %}
               {% set ratio = ratios.get(number) %}
-              <td class="{% if ratio is not none %}ai-heat-band {{ 'ai-heat-1' if ratio < 50 else 'ai-heat-2' if ratio < 100 else 'ai-heat-3' if ratio < 150 else 'ai-heat-4' }}{% endif %}"
-                  title="SOI {{ year }} week {{ number }}{% if week and week.net_gbp is not none %}: {{ '{:,.2f}'.format(week.net_gbp) }} GBP{% endif %}{% if week and week.partial %}; partial{% endif %}{% if week and week.exceptions %}; quality flagged{% endif %}{% if week and week.possible_shutdown %}; possible shutdown{% endif %}">
+              <td class="{% if ratio is not none %}ai-heat-band {{ 'ai-heat-1' if ratio < 50 else 'ai-heat-2' if ratio < 100 else 'ai-heat-3' if ratio < 150 else 'ai-heat-4' }}{% elif week and week.exceptions %}table-warning{% endif %}"
+                  title="SOI {{ year }} week {{ number }}{% if number > week_counts[year] %}: not in calendar{% elif not week %}: outside capture{% elif week.net_gbp is not none %}: {{ '{:,.2f}'.format(week.net_gbp) }} GBP{% endif %}{% if week and week.partial %}; partial{% endif %}{% if week and week.exceptions %}; quality flagged{% endif %}{% if week and week.possible_shutdown %}; possible shutdown{% endif %}">
                 {% if week and not week.partial and week.net_gbp is not none %}
-                <a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=number, year=year) }}" aria-label="Investigate SOI {{ year }} week {{ number }}, {{ '{:,.2f}'.format(week.net_gbp) }} GBP{% if week.exceptions %}, quality flagged{% elif ratio is not none %}, {{ '{:.0f}'.format(ratio) }} percent of annual median{% endif %}{% if week.possible_shutdown %}, possible shutdown{% endif %}">{{ 'F' if week.exceptions else '{:.0f}%'.format(ratio) if ratio is not none else 'N' }}{% if week.possible_shutdown %}*{% endif %}</a>
+                <a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=number, year=year) }}" aria-label="Investigate SOI {{ year }} week {{ number }}, {{ '{:,.2f}'.format(week.net_gbp) }} GBP{% if week.exceptions %}, quality flagged{% elif ratio is not none %}, {{ '{:.0f}'.format(ratio) }} percent of annual median{% endif %}{% if week.possible_shutdown %}, possible shutdown{% endif %}">{% if week.exceptions %}F{% elif ratio is none %}N{% else %}<span class="visually-hidden">{{ '{:.0f}%'.format(ratio) }}</span>{% endif %}</a>
                 {% elif week and week.partial %}P{% if week.exceptions %}/F{% endif %}{% if week.possible_shutdown %}*{% endif %}
                 {% elif week and week.exceptions %}<a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=number, year=year) }}" aria-label="Investigate SOI {{ year }} week {{ number }}, unavailable, quality flagged">F/—{% if week.possible_shutdown %}*{% endif %}</a>
+                {% elif not week %}<span aria-hidden="true">&middot;</span><span class="visually-hidden">{{ 'Not in calendar' if number > week_counts[year] else 'Outside capture' }}</span>
                 {% else %}—{% if week and week.possible_shutdown %}*{% endif %}{% endif %}
               </td>
               {% endfor %}
             </tr>
-          {% endfor %}</tbody>
-        </table>
-      </div>
-      <p class="small text-muted mb-0">* Possible shutdown. Hover over a cell for its GBP value; exact values and dates are also in the weekly tables below. A year with no positive median cannot be indexed.</p>
+            {% endfor %}</tbody>
+          </table>
+        </div>
+      <p class="small mt-2 mb-0" id="seasonality-cell-status" aria-live="polite">Hover over or focus a cell for its week and GBP value. Select an available week to investigate.</p>
+      <p class="small text-muted mt-2 mb-2">F: quality flag &middot; P: partial &middot; —: unavailable &middot; ·: outside capture or calendar &middot; N: no positive median &middot; *: possible shutdown</p>
+      <details class="ai-year-detail">
+        <summary>Annual medians and week counts</summary>
+        <div class="table-responsive">
+          <table class="table table-sm align-middle mb-0">
+            <thead><tr><th scope="col">Year</th><th scope="col" class="text-end">Median GBP</th><th scope="col" class="text-end">Indexed weeks</th></tr></thead>
+            <tbody>
+              {% for year, (midpoint, ratios) in heatmap | dictsort(reverse=true) %}
+              <tr><th scope="row">SOI {{ year }}</th><td class="text-end">{{ '{:,.2f}'.format(midpoint) if midpoint is not none else 'Unavailable' }}</td><td class="text-end">{{ ratios | length }}</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </details>
       {% else %}<p>No saved financial weeks are available.</p>{% endif %}
     </div>
   </section>
   <section class="card mb-3" aria-labelledby="trends-heading">
     <div class="card-body">
-      <h2 class="h5" id="trends-heading">Weekly trends by financial year</h2>
-      <p class="small text-muted">Completed observed weeks share the same GBP scale. Gaps and partial weeks are not connected or treated as zero. Flagged totals may be incomplete. Select a point or open the table to investigate releases.</p>
-      {% for year, weeks in years | dictsort(reverse=true) %}
-      {% set points = chart_years.get(year, []) %}
-      <details class="ai-year-disclosure border rounded mb-2"{% if loop.first %} open{% endif %}>
-        <summary class="ai-year-summary fw-semibold">SOI {{ year }}</summary>
-        <div class="ai-year-content">
-        {% if points %}
-        <svg class="w-100 d-block" viewBox="0 0 640 200" role="img" aria-label="SOI {{ year }} completed weekly net GBP">
-          <path d="M70 40H600M70 160H600" stroke="currentColor" opacity=".2"/>
-          <g fill="currentColor" font-size="10">
-            <text x="64" y="43" text-anchor="end">{{ '{:,.0f}'.format(high) }}</text>
-            <text x="64" y="163" text-anchor="end">{{ '{:,.0f}'.format(low) }}</text>
-            <text x="70" y="183">Week 1</text><text x="600" y="183" text-anchor="end">Week 53</text>
-          </g>
-          {% for point in points %}
-          {% if not loop.first %}
-          {% set previous = points[loop.index0 - 1] %}
-          {% if point.week.number == previous.week.number + 1 %}
-          <line x1="{{ previous.x }}" y1="{{ previous.y }}" x2="{{ point.x }}" y2="{{ point.y }}" stroke="currentColor" opacity=".45"/>
-          {% endif %}
-          {% endif %}
-          <a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=point.week.number, year=year) }}" aria-label="Investigate SOI {{ year }} week {{ point.week.number }}">
-            <circle cx="{{ point.x }}" cy="{{ point.y }}" r="4" class="{{ 'text-danger' if point.week.exceptions else 'text-primary' }}" fill="{{ 'none' if point.week.exceptions else 'currentColor' }}" stroke="currentColor">
-              <title>Week {{ point.week.number }}: {{ '{:,.2f}'.format(point.week.net_gbp) }} GBP{% if point.week.exceptions %}; quality flagged{% endif %}{% if point.week.possible_shutdown %}; possible shutdown{% endif %}</title>
-            </circle>
-          </a>
-          {% endfor %}
-        </svg>
-        <p class="small text-muted"><span class="text-primary">●</span> Observed &middot; <span class="text-danger">◯</span> Quality flagged</p>
-        {% else %}<p class="small mt-2">No completed observed weeks to plot.</p>{% endif %}
-        <details class="ai-year-detail">
-          <summary>Weekly values and coverage</summary>
+      <h2 class="h5" id="trends-heading">Weekly values and coverage</h2>
+      {% if table_year is not none %}
+      <nav class="d-flex flex-wrap gap-1 mb-3" aria-label="Weekly values financial year">
+        {% for year in years | sort(reverse=true) %}
+        <a class="btn btn-sm {{ 'btn-primary' if year == table_year else 'btn-outline-secondary' }}"
+           href="{{ url_for('forecasting.time_patterns', extract_id=extract.id, year=year, _anchor='trends-heading') }}"{% if year == table_year %} aria-current="true"{% endif %}>SOI {{ year }}</a>
+        {% endfor %}
+      </nav>
+        <details class="ai-year-detail"{% if request.args.get('year') %} open{% endif %}>
+          <summary>Show weekly records for SOI {{ table_year }}</summary>
           <div class="table-responsive">
             <table class="table table-sm">
               <thead><tr><th scope="col">Week</th><th scope="col">Dates</th><th scope="col">Status</th><th scope="col" class="text-end">Net GBP</th></tr></thead>
-              <tbody>{% for week in weeks %}<tr>
-                <th scope="row">{% if week.releases %}<a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=year) }}">{{ week.number }}</a>{% else %}{{ week.number }}{% endif %}</th>
+              <tbody>{% for week in table_weeks %}<tr>
+                <th scope="row">{% if week.releases %}<a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=table_year) }}">{{ week.number }}</a>{% else %}{{ week.number }}{% endif %}</th>
                 <td>{{ week.start | uk_date }} to {{ week.end | uk_date }}</td>
                 <td>{% if week.partial %}Partial{% elif week.net_gbp is none %}Unavailable (not zero){% else %}Observed{% endif %}{% if week.exceptions %} &middot; quality flagged{% endif %}{% if week.possible_shutdown %} &middot; possible shutdown{% endif %}</td>
                 <td class="text-end">{{ '{:,.2f}'.format(week.net_gbp) if week.net_gbp is not none else '—' }}</td>
@@ -90,37 +117,91 @@
             </table>
           </div>
         </details>
-        </div>
-      </details>
-      {% else %}<p>No saved releases have a usable order date on or before capture.</p>{% endfor %}
-      <p class="small text-muted mb-0">Possible shutdown labels are limited to the currently configured 2026 dates, not a complete closure calendar. Keep observed spikes and use week investigations to record explanations.</p>
+      {% else %}<p class="mb-0">No saved financial weeks are available.</p>{% endif %}
     </div>
   </section>
 
   <section class="card mb-3" aria-labelledby="lags-heading">
     <div class="card-body">
       <h2 class="h5" id="lags-heading">Lag relationships</h2>
-      <p class="small text-muted">Pearson correlations use completed, unflagged observations at the exact calendar lag, including across year boundaries. Lag 52 is 52 weeks, not necessarily the same financial week in a 53-week year. The sensitivity excludes each year's retrospectively identified IQR candidates; it is not a real-time rule. At least three pairs and variation in both series are needed.</p>
-      <div class="table-responsive"><table class="table table-sm">
-        <thead><tr><th scope="col">Lag</th><th scope="col">Pairs</th><th scope="col">Correlation</th><th scope="col">Pairs without outliers</th><th scope="col">Correlation without outliers</th></tr></thead>
-        <tbody>{% for lag in lags %}{% set other = sensitivity[loop.index0] %}<tr>
-          <th scope="row">{{ lag.lag }} weeks</th><td>{{ lag.pairs }}</td><td>{{ '%+.2f' | format(lag.correlation) if lag.correlation is not none else 'Unavailable' }}</td>
-          <td>{{ other.pairs }}</td><td>{{ '%+.2f' | format(other.correlation) if other.correlation is not none else 'Unavailable' }}</td>
-        </tr>{% endfor %}</tbody>
-      </table></div>
+      <p class="small text-muted">Compare intake with earlier weeks across all years. A correlation near +1 means values tend to move together; near −1 means they tend to move in opposite directions.</p>
+      <p class="small text-muted">Each point compares weekly intake with the value that many exact calendar weeks earlier. Hover or focus a point to see its pair count and correlation.</p>
+      <div class="ai-chart-frame ai-chart-frame-sm">
+        <canvas id="lag-profile-chart" role="img" aria-label="Correlations for lags from 1 to 52 weeks"></canvas>
+      </div>
+      <p class="small text-muted mt-2" id="lag-profile-status" role="status">Solid line: all eligible weeks. Dashed line: excluding unusual weeks.</p>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-2 ai-lag-table">
+          <thead>
+            <tr><th scope="col">Weeks back</th>
+              {% for label in ['All eligible weeks', 'Without unusual weeks'] %}
+              <th scope="col">{{ label }}<span class="d-flex justify-content-between fw-normal text-muted" aria-hidden="true"><span>−1</span><span>0</span><span>+1</span></span></th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for lag, without_outliers in lag_rows %}
+            <tr>
+              <th scope="row">{{ lag.lag }}</th>
+              {% for result in (lag, without_outliers) %}
+              <td>
+                <div class="d-flex justify-content-between flex-wrap gap-1">
+                  <span class="fw-semibold">{{ '%+.2f' | format(result.correlation) if result.correlation is not none else 'Unavailable' }}</span>
+                  <span class="small text-muted">{{ result.pairs }} pairs</span>
+                </div>
+                {% if result.correlation is not none %}
+                {% set offset = result.correlation * 50 %}
+                <svg class="ai-lag-meter" viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true">
+                  <rect width="100" height="10" class="ai-meter-track"/>
+                  <rect x="{{ 50 + ([offset, 0] | min) }}" width="{{ offset | abs }}" height="10" fill="{{ 'var(--ai-year-1)' if loop.first else 'var(--ai-year-2)' }}"/>
+                  <path d="M50 0V10" stroke="currentColor" opacity=".6" vector-effect="non-scaling-stroke"/>
+                </svg>
+                {% endif %}
+              </td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <details class="ai-year-detail">
+        <summary>How lag pairs are counted</summary>
+        <p class="small text-muted mb-0 mt-2">Pairs use completed, unflagged weeks at the exact calendar distance. A 52-week lag is an exact offset; the benchmark below matches the financial week number instead. “Without unusual weeks” removes the statistical outliers identified within each year. A correlation requires at least three pairs and variation in both sets of values.</p>
+      </details>
     </div>
   </section>
 
   <section class="card mb-3" aria-labelledby="benchmark-heading">
     <div class="card-body">
-      <h2 class="h5" id="benchmark-heading">Same financial week last year benchmark</h2>
-      <p class="small text-muted">One-week-ahead development comparison on identical targets: target, previous week and the same numbered financial week in the preceding year must all be complete, observed and unflagged. Week 53 has no match when the preceding year has only 52 weeks. Values come from this capture, not what was known at each historical cutoff. Positive bias means overforecast.</p>
+      <h2 class="h5" id="benchmark-heading">Which week gives the better benchmark?</h2>
       {% if comparisons %}
-      <div class="table-responsive"><table class="table table-sm">
-        <thead><tr><th scope="col">Method</th><th scope="col">Targets</th><th scope="col">MAE GBP</th><th scope="col">WAPE</th><th scope="col">Bias GBP</th></tr></thead>
-        <tbody>{% for name, score in scores.items() %}<tr><th scope="row">{{ name }}</th><td>{{ score.pairs }}</td><td>{{ '{:,.2f}'.format(score.mae) }}</td><td>{{ '{:.2f}%'.format(score.wape) if score.wape is not none else 'Unavailable (zero actual total)' }}</td><td>{{ '{:+,.2f}'.format(score.bias) }}</td></tr>{% endfor %}</tbody>
-      </table></div>
-      <details><summary>Inspect {{ comparisons | length }} common target weeks</summary>
+      <p class="small text-muted">Both methods use the same {{ comparisons | length }} target {{ 'week' if comparisons | length == 1 else 'weeks' }} across all years. Shorter bars show lower average error.</p>
+      {% set errors = scores.values() | map(attribute='mae') | list %}
+      {% set min_error = errors | min %}
+      {% set max_error = errors | max %}
+      <div class="table-responsive">
+        <table class="table table-sm align-middle">
+          <thead><tr><th scope="col">Method</th><th scope="col" class="text-end">Average error (MAE, GBP)</th><th scope="col" class="text-end">Error (WAPE)</th><th scope="col" class="text-end">Bias (GBP)</th></tr></thead>
+          <tbody>
+            {% for name, score in scores.items() %}
+            {% set lower_error = score.mae == min_error and min_error < max_error %}
+            <tr>
+              <th scope="row">{{ name }}{% if lower_error %}<br><span class="badge text-bg-primary">Lower error</span>{% endif %}</th>
+              <td class="text-end">
+                {{ '{:,.2f}'.format(score.mae) }}
+                <div class="progress ai-benchmark-meter" aria-hidden="true">
+                  <div class="progress-bar{% if not lower_error %} bg-secondary{% endif %}" style="width: {{ 100 * score.mae / max_error if max_error else 0 }}%"></div>
+                </div>
+              </td>
+              <td class="text-end">{{ '{:.2f}%'.format(score.wape) if score.wape is not none else 'Unavailable (zero actual total)' }}</td>
+              <td class="text-end">{{ '{:+,.2f}'.format(score.bias) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="small text-muted">Lower MAE and WAPE are better. Positive bias means overforecast.</p>
+      <details class="ai-year-detail"><summary>Inspect {{ comparisons | length }} common target {{ 'week' if comparisons | length == 1 else 'weeks' }}</summary>
         <div class="table-responsive"><table class="table table-sm">
           <thead><tr><th scope="col">Target</th><th scope="col">Actual GBP</th><th scope="col">Previous week GBP</th><th scope="col">Same week last year GBP</th></tr></thead>
           <tbody>{% for row in comparisons %}<tr>
@@ -129,10 +210,12 @@
           </tr>{% endfor %}</tbody>
         </table></div>
       </details>
-      {% else %}<p>No common eligible target weeks. More complete, unflagged history may be needed.</p>{% endif %}
+      {% else %}<p class="mb-0">No completed, unflagged weeks have both benchmark values.</p>{% endif %}
     </div>
   </section>
-  <p><a href="{{ url_for('forecasting.data_extract', extract_id=extract.id, _anchor='extract-notes') }}">View or record extract findings and feature ideas</a> &middot; <a href="{{ url_for('forecasting.feature_decisions', extract_id=extract.id) }}">Feature decisions</a></p>
-  <p class="small text-muted">Analysis rules: {{ rules }}. This page does not alter saved observations or issue forecasts. Reconcile coverage and totals against Finance before relying on the history.</p>
+  <div class="d-flex flex-wrap align-items-center gap-3">
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.feature_decisions', extract_id=extract.id) }}">Open feature decisions</a>
+    <a class="small" href="{{ url_for('forecasting.data_extract', extract_id=extract.id, _anchor='extract-notes') }}">Extract notes</a>
+  </div>
 </div>
 {% endblock %}

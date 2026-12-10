@@ -12,14 +12,14 @@
     Horizon {{ result.settings.horizon }} weeks.</p>
   {% if summary and summary.winner %}
   {% set winner = summary.winner %}
-  <div class="row g-2 text-center mb-3">
-    <div class="col-sm-6 col-lg"><div class="border rounded p-2 h-100"><div class="small text-muted">Most accurate method (weekly)</div><div class="fw-semibold">{{ names.get(winner.model, winner.model) }}</div><div class="small text-muted">{{ winner.variant }}</div></div></div>
-    <div class="col-sm-6 col-lg"><div class="border rounded p-2 h-100"><div class="small text-muted">Weekly WAPE</div><div class="fs-4">{{ pct(winner.wape) }}</div><div class="small text-muted">{{ winner.pairs }} pairs / {{ winner.weeks }} weeks</div></div></div>
-    <div class="col-sm-6 col-lg"><div class="border rounded p-2 h-100"><div class="small text-muted">4-week total WAPE</div><div class="fs-4">{{ pct(winner.block_wape) }}</div><div class="small text-muted">error on planning-sized totals</div></div></div>
-    <div class="col-sm-6 col-lg"><div class="border rounded p-2 h-100"><div class="small text-muted">Skill vs same week last year</div><div class="fs-4 {% if winner.skill is not none and winner.skill > 0 %}text-success{% elif winner.skill is not none and winner.skill < 0 %}text-danger{% endif %}">{{ pct(winner.skill, true) }}</div><div class="small text-muted">% less weekly error than the benchmark</div></div></div>
-    <div class="col-sm-6 col-lg"><div class="border rounded p-2 h-100"><div class="small text-muted">Bias</div><div class="fs-4">{{ pct(winner.bias_pct, true) }}</div><div class="small text-muted">{{ '{:+,.0f}'.format(winner.bias) ~ ' GBP/week' if winner.bias is not none else 'Unavailable' }}{% if winner.bias %} ({{ 'over' if winner.bias > 0 else 'under' }}){% endif %}</div></div></div>
+  <div class="row row-cols-1 row-cols-sm-2 row-cols-xl-3 g-3 ai-metrics mb-3">
+    <div class="col"><div class="border rounded h-100"><div class="small text-muted">Most accurate method (weekly)</div><div class="fw-semibold">{{ names.get(winner.model, winner.model) }}</div><div class="small text-muted">{{ winner.variant }}</div></div></div>
+    <div class="col"><div class="border rounded h-100"><div class="small text-muted">Weekly WAPE</div><div class="fs-4">{{ pct(winner.wape) }}</div><div class="small text-muted">{{ winner.pairs }} pairs / {{ winner.weeks }} weeks</div></div></div>
+    <div class="col"><div class="border rounded h-100"><div class="small text-muted">4-week total WAPE</div><div class="fs-4">{{ pct(winner.block_wape) }}</div><div class="small text-muted">error on planning-sized totals</div></div></div>
+    <div class="col"><div class="border rounded h-100"><div class="small text-muted">Skill vs same week last year</div><div class="fs-4 {% if winner.skill is not none and winner.skill > 0 %}text-success{% elif winner.skill is not none and winner.skill < 0 %}text-danger{% endif %}">{{ pct(winner.skill, true) }}</div><div class="small text-muted">% less weekly error than the benchmark</div></div></div>
+    <div class="col"><div class="border rounded h-100"><div class="small text-muted">Bias</div><div class="fs-4">{{ pct(winner.bias_pct, true) }}</div><div class="small text-muted">{{ '{:+,.0f}'.format(winner.bias) ~ ' GBP/week' if winner.bias is not none else 'Unavailable' }}{% if winner.bias %} ({{ 'over' if winner.bias > 0 else 'under' }}){% endif %}</div></div></div>
   </div>
-  {% if winner.variant == 'Baseline' %}<p class="small"><strong>A simple benchmark leads this run; adding a learned model is not automatically an improvement.</strong></p>{% endif %}
+  {% if winner.variant == 'Baseline' %}<p class="small"><strong>The benchmark has the lowest weekly error in this run.</strong></p>{% endif %}
   {% endif %}
   {% if summary %}
   <div class="table-responsive"><table class="table table-sm align-middle mb-2">
@@ -39,13 +39,13 @@
       <li><strong>Weekly WAPE</strong>: total absolute weekly error as a % of actual intake. Lower is better. MAE ranks methods identically on the same pairs, so it stays in the detailed tables.</li>
       <li><strong>4-week WAPE</strong>: the same measure on each forecast's complete 4-week totals (weeks 1&ndash;4, 5&ndash;8, 9&ndash;12), closer to how capacity is planned.</li>
       <li><strong>Skill</strong>: how much less weekly error than same-week-last-year, e.g. +10% means 10% less error. Positive beats the benchmark.</li>
-      <li><strong>Bias</strong>: average over- (+) or under- (&minus;) forecast as a % of average weekly intake. Persistent bias is cheaper to fix than noise.</li>
-      <li><strong>80% range hit rate</strong>: share of actuals inside a range built only from errors known before each forecast; about 80% means the ranges are honest. &plusmn; shows the average half-width in GBP.</li>
+      <li><strong>Bias</strong>: average over- (+) or under- (&minus;) forecast as a % of average weekly intake.</li>
+      <li><strong>80% range hit rate</strong>: share of actuals inside a range built from prior errors. &plusmn; shows the average half-width in GBP.</li>
     </ul>
-    Scores use identical eligible origin-target pairs. Defaults remain in Detailed scores below. Retrospective development evidence, not a final holdout.
+    Scores use matching eligible origin-target pairs. Configured defaults are in Detailed scores below.
   </details>
   <details class="card mt-3" aria-labelledby="paired-interval-title"><summary class="p-3" id="paired-interval-title">Paired WAPE differences vs same week last year</summary><div class="card-body pt-0">
-    <p class="small text-muted">Difference is candidate WAPE minus the seasonal baseline on the same origin-target pairs; negative favours the candidate. Intervals use 2,000 deterministic resamples of overlapping 8-target-week blocks, and are shown only with at least 16 shared target weeks. They describe uncertainty across these historical weeks only and do not adjust for trying multiple methods or establish future accuracy.</p>
+    <p class="small text-muted">Negative differences favour the candidate over same week last year. The 95% interval uses 2,000 resamples of 8-week blocks and requires at least 16 shared target weeks.</p>
     <div class="table-responsive"><table class="table table-sm align-middle mb-0">
       <thead><tr><th>Method</th><th class="text-end">Paired weeks</th><th class="text-end">WAPE difference</th><th class="text-end">95% block-bootstrap interval</th></tr></thead>
       <tbody>{% for item in methods if item.model != 'seasonal_naive' %}
@@ -65,7 +65,7 @@
 {% if summary and result.get('review_periods') %}
 <section class="card mb-3" aria-labelledby="review-periods-title"><div class="card-body">
   <h2 class="h5" id="review-periods-title">Review periods</h2>
-  <p class="small text-muted">WAPE for target weeks starting in each period. Green text is better than the seasonal baseline in the same period; red is worse. Few target weeks make a period result fragile.</p>
+  <p class="small text-muted">WAPE for target weeks starting in each period. Green: better than the seasonal baseline; red: worse. Week counts are shown for each period.</p>
   <div class="table-responsive"><table class="table table-sm table-bordered align-middle text-center">
     <thead><tr><th class="text-start">Method</th>{% for period in result.review_periods %}<th>{{ period.label }}<div class="small fw-normal text-muted">{{ period.start }} to {{ period.end }}{% if period.recurring %} (yearly){% endif %} &middot; {{ period.target_weeks }} weeks</div></th>{% endfor %}</tr></thead>
     <tbody>{% for item in methods %}<tr>
@@ -98,7 +98,7 @@
 {% if result.predictions %}
 <section class="card mb-3" aria-labelledby="rolling-visuals-title"><div class="card-body">
   <h2 class="h5" id="rolling-visuals-title">Understand the evaluation</h2>
-  <p class="small text-muted">Compare a method with actual weekly net GBP at one forecast lead, then see how its WAPE changes with lead time against repeating last week and the seasonal baseline. Each lead uses the saved eligible origin-target pairs; missing weeks are gaps, not zeroes. This is retrospective development evidence, not an untouched holdout.</p>
+  <p class="small text-muted">Choose a method, lead and period to compare actuals, forecasts and error. Use the lead chart to compare accuracy further ahead.</p>
   <div class="row g-2 mb-3">
     <div class="col-md-5"><label class="form-label" for="rolling-method">Method</label>
       <select class="form-select" id="rolling-method"></select></div>
@@ -122,7 +122,7 @@
 {% if diagnostics and diagnostics.patterns %}
 <section class="card mb-3" aria-labelledby="error-patterns-title"><div class="card-body">
   <h2 class="h5" id="error-patterns-title">Is there pattern left in the errors?</h2>
-  <p class="small text-muted">Screening checks on each method's saved errors (prediction minus actual). A <span class="text-warning fw-semibold">pattern</span> means there may be signal a model could still learn; <em>no clear pattern</em> is consistent with week-to-week noise but does not prove it. Correlations are flagged when larger than about 2/&radic;n; overlapping horizons make these approximate.</p>
+  <p class="small text-muted">Review whether errors repeat across forecasts, weeks or seasons. Highlighted correlations exceed 2/&radic;n. Positive error means overforecast.</p>
   <div class="table-responsive"><table class="table table-sm table-bordered align-middle text-center">
     <thead><tr><th class="text-start">Method</th>
       <th>Carries over from the previous forecast<div class="small fw-normal text-muted">same lead, consecutive origins</div></th>
@@ -141,7 +141,7 @@
       <td>{% for m in flagged %}<span class="badge {{ 'text-bg-warning' if m.mean_error > 0 else 'text-bg-info' }}">{{ m.month }} {{ '{:+,.0f}k'.format(m.mean_error / 1000) }}</span> {% else %}<span class="text-muted small">none</span>{% endfor %}</td>
     </tr>{% endif %}{% endfor %}</tbody>
   </table></div>
-  <p class="small text-muted mb-0"><strong>How to act:</strong> carry-over suggests correcting with recent errors or a level/growth adjustment; persistence within a forecast suggests the starting level is off; a yearly repeat or month/bank-holiday bias suggests calendar features. If none show a pattern, order history alone may be near its useful limit and outside information (order book, quotes, customer forecasts) is the next lever. Bank holidays are England and Wales dates.</p>
+  <p class="small text-muted mb-0">Use these checks to select the next input to test and record your decision below. Bank holidays use England and Wales dates.</p>
 </div></section>
 {% endif %}
 {% if result.get('customer_forecasting') %}
@@ -158,7 +158,7 @@
 {% for group in result.groups + ['Forecast lead times'] %}
 <section class="card mb-3"><div class="card-body">
   <h2 class="h5">{{ group }}</h2>
-  {% if group == 'Recorded shutdown' %}<p class="small text-muted">Overlap with any recorded shutdown scope. This is not a verified company-wide closure classification.</p>{% endif %}
+  {% if group == 'Recorded shutdown' %}<p class="small text-muted">Weeks overlapping recorded shutdowns of any scope.</p>{% endif %}
   {% if group == 'No shutdown recorded' %}<p class="small text-muted">No overlapping entry in this snapshot, not confirmed ordinary trading.</p>{% endif %}
   <div class="table-responsive"><table class="table table-sm table-striped">
     <thead><tr><th>Method</th><th>Variant</th>{% if group == 'Forecast lead times' %}<th>Lead</th>{% endif %}<th>Pairs</th><th>Unique weeks</th><th>WAPE</th><th>MAE GBP</th><th>Bias GBP</th></tr></thead>
@@ -187,7 +187,7 @@
  </details>
 <section class="card mb-3"><div class="card-body">
   <h2 class="h5">Next development forecasts</h2>
-  <p class="small text-muted">Uses the latest evaluation fold's selected settings, refitted on usable history before the first forecast week. Later lags use predictions. Whole financial weeks, including any week partial at capture; no partial actuals are used. Shutdowns are features only for the event-aware model, never forced zeroes. Ranges are the 80% spread of each method's saved errors at the same lead; a scenario has no range because it was never scored.</p>
+  <p class="small text-muted">Forecasts cover whole financial weeks using the latest selected settings. Later inputs use earlier predictions. Ranges show the 80% spread of saved errors at the same lead. Planned-growth scenarios show point values only.</p>
   {% set growth = result.get('growth') %}
   {% if growth %}
   <div class="row g-2 text-center mb-3">

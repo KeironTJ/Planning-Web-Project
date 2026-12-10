@@ -7,8 +7,8 @@
     Identities were frozen from {{ customer.ranking.weeks }} usable historical weeks starting no earlier than
     {{ customer.ranking.earliest | uk_date }}, strictly before {{ customer.ranking.cutoff | uk_date }}.
     Their share of recorded historical net GBP was
-    {% set share = customer.ranking.get('selected_share', customer.ranking.get('top_five_share')) %}{{ '{:.1f}%'.format(share | float) if share is not none else 'unavailable' }}&mdash;not an assumed 80%.</p>
-  <p class="small text-muted">The remainder includes every unselected/new identity and missing/conflicting attribution. Identities are captured {{ 'Epicor group labels' if group_level else 'customer IDs' }}, not verified historical Planning groups. All methods use identical company-eligible targets and horizons. Component WAPEs below are diagnostic; the company score comes from summed predictions and actuals, never their average. Zero-denominator WAPE remains unavailable.</p>
+    {% set share = customer.ranking.get('selected_share', customer.ranking.get('top_five_share')) %}{{ '{:.1f}%'.format(share | float) if share is not none else 'unavailable' }}.</p>
+  <p class="small text-muted">Uses captured {{ 'Epicor group labels' if group_level else 'customer IDs' }}. The remainder includes unselected, new and unassigned value. Company scores use summed predictions and actuals on matching targets and horizons.</p>
   <div class="table-responsive"><table class="table table-sm">
     <thead><tr><th>Selected captured {{ 'group label' if group_level else 'customer ID' }}</th><th>Prior net GBP</th></tr></thead><tbody>
       {% for entry in customer.ranking.get('selected', customer.ranking.get('customers', [])) %}<tr><th>{{ entry.get('key', entry.get('customer_id')) }}</th><td>{{ '{:,.2f}'.format(entry.net_gbp | float) }}</td></tr>{% endfor %}
@@ -31,7 +31,7 @@
     {% endfor %}
   </details>
   <details><summary>Baseline reconciliation</summary>
-    <p class="small">These additive baseline sums must reproduce their company-wide counterparts; they are not independent improvements.</p>
+    <p class="small">Compare the summed baseline with its company-wide counterpart. Matching totals have zero forecast difference.</p>
     <ul class="small">{% for row in customer.baseline_reconciliation %}<li>{{ names[row.model] }}: maximum absolute forecast difference {{ row.max_difference_gbp }} GBP.</li>{% endfor %}</ul>
   </details>
   <details><summary>Next forecast components</summary>

@@ -1,231 +1,124 @@
 {% extends "forecasting/_base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block tool_page_header %}
-<div class="d-flex justify-content-between flex-wrap align-items-center gap-2 pt-2 pb-1 mb-3 border-bottom">
-  <h1 class="h3 mb-0">{{ title }}</h1>
-</div>
+<header class="ai-page-header">
+  <h1 class="h3 mb-1">{{ title }}</h1>
+  <p class="text-muted mb-0">Choose a year, add years to compare and switch the measure. Select a week on the chart to investigate it.</p>
+</header>
 {% endblock %}
+{% macro view_href(year, compare, anchor=none) -%}
+{{ url_for('forecasting.weekly_intake', extract_id=extract.id, year=year,
+  compare_year=compare | reject('equalto', year) | sort(reverse=true) | list, _anchor=anchor) }}
+{%- endmacro %}
 {% block content %}
 <div class="container-fluid pb-3">
-  {% include "forecasting/_analysis_nav.html" %}
   {% if profile is none %}
-  <div class="alert alert-warning">Weekly net GBP is unavailable for this extract because it does not contain all required fields, including the void flag. Use a newer saved extract; live values are never used to fill the gap.</div>
+  <div class="alert alert-warning" role="alert">This extract is missing required weekly GBP fields, including the void flag. Choose a newer saved extract.</div>
   {% elif not profile.weeks %}
   <div class="alert alert-warning">No financial weeks are available in this saved extract.</div>
   {% else %}
-  <form method="get" class="card mb-3">
-    <div class="card-body">
-      <div>
-        <label for="intake-year" class="form-label">Financial year for mix and coverage</label>
-        <select id="intake-year" name="year" class="form-select w-auto">
+  {% set selected_weeks = years[selected_year] %}
+  <section class="card mb-3 ai-year-bar" aria-label="Year selection">
+    <div class="card-body py-2">
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <span class="small fw-semibold ai-year-bar-label">Year</span>
+        <div class="d-flex flex-wrap gap-1" role="group" aria-label="Financial year">
           {% for year in years | sort(reverse=true) %}
-          <option value="{{ year }}"{% if year == selected_year %} selected{% endif %}>SOI {{ year }}</option>
-          {% endfor %}
-        </select>
-      </div>
-      <fieldset class="mt-3">
-        <legend class="fs-6 mb-1">Compare years on the chart</legend>
-        <p class="small text-muted mb-2">Select years to overlay, or leave all unchecked to show the selected year as bars. Mix and coverage stay on the financial year selected above.</p>
-        <div class="d-flex flex-wrap gap-3">
-          {% for year in years | sort(reverse=true) %}
-          <div class="form-check">
-            <input class="form-check-input" type="checkbox" name="compare_year" value="{{ year }}" id="compare-year-{{ year }}"{% if year in compare_years %} checked{% endif %}>
-            <label class="form-check-label" for="compare-year-{{ year }}">SOI {{ year }}</label>
-          </div>
+          <a class="btn btn-sm {{ 'btn-primary' if year == selected_year else 'btn-outline-secondary' }}"
+             href="{{ view_href(year, compare_years) }}"{% if year == selected_year %} aria-current="true"{% endif %}>SOI {{ year }}</a>
           {% endfor %}
         </div>
-      </fieldset>
-      <button class="btn btn-primary mt-3" type="submit">Update view</button>
+      </div>
+      {% if years | length > 1 %}
+      <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+        <span class="small fw-semibold ai-year-bar-label">Compare with</span>
+        <div class="d-flex flex-wrap gap-1" role="group" aria-label="Comparison years">
+          {% for year in years | sort(reverse=true) if year != selected_year %}
+          {% set pressed = year in compare_years %}
+          <a class="btn btn-sm ai-compare-pill{% if pressed %} active{% endif %}" role="button" aria-pressed="{{ 'true' if pressed else 'false' }}"
+             id="compare-year-{{ year }}" style="--ai-pill-colour: var(--ai-year-{{ year_styles[year] % 6 + 1 }})"
+             href="{{ view_href(selected_year, compare_years | reject('equalto', year) | list if pressed else compare_years + [year]) }}">
+            <span class="ai-pill-swatch" aria-hidden="true"></span>SOI {{ year }}
+          </a>
+          {% endfor %}
+        </div>
+        <a class="small" href="{{ view_href(selected_year, years | list) }}">All</a>
+        {% if compare_years %}<a class="small" href="{{ view_href(selected_year, []) }}">Clear</a>{% endif %}
+      </div>
+      {% endif %}
+      <p class="small mb-0 mt-2" id="year-summary">
+        Showing <strong>SOI {{ selected_year }}</strong> ({{ selected_weeks[0].start | uk_date }} to {{ selected_weeks[-1].end | uk_date }})
+        {%- if compare_years %} compared with {% for year in compare_years %}SOI {{ year }}{{ ', ' if not loop.last }}{% endfor %}{% endif %}.
+      </p>
     </div>
-  </form>
-  <p class="small text-muted">{{ calendar }} &middot; Net GBP by Epicor order date, excluding voided releases. Gaps are not zero; weeks crossing the capture or extract boundary are partial.</p>
+  </section>
+
   <section class="card mb-3" aria-labelledby="weekly-net-heading">
     <div class="card-body">
-      <h2 class="h5" id="weekly-net-heading">Weekly net GBP</h2>
-      {% if compare_years and chart_years %}
-      <p class="small text-muted">Completed weeks from the selected comparison years on one GBP scale. The table and mix below remain for {{ calendar }}. Partial weeks are omitted; gaps are not connected. Flagged totals may be incomplete. Apparent patterns do not by themselves establish seasonality.</p>
-      {% set colours = ['var(--ai-year-1)', 'var(--ai-year-2)', 'var(--ai-year-3)', 'var(--ai-year-4)', 'var(--ai-year-5)', 'var(--ai-year-6)'] %}
-      {% set dashes = ['none', '7 3', '2 3', '8 3 2 3'] %}
-      <svg class="w-100 d-block" viewBox="0 0 640 200" role="img" aria-labelledby="overlay-title overlay-desc">
-        <title id="overlay-title">Weekly net GBP across financial years</title>
-        <desc id="overlay-desc">Lines compare completed weeks by financial week number. Hollow points are quality flagged. Gaps and partial weeks are not connected. See the selected year table for exact values.</desc>
-        <path d="M70 40H600M70 160H600" stroke="currentColor" opacity=".2"/>
-        <g fill="currentColor" font-size="10">
-          <text x="64" y="43" text-anchor="end">{{ '{:,.0f}'.format(chart_high) }}</text>
-          <text x="64" y="163" text-anchor="end">{{ '{:,.0f}'.format(chart_low) }}</text>
-          <text x="70" y="183">Week 1</text><text x="600" y="183" text-anchor="end">Week 53</text>
-        </g>
-        {% for year, points in chart_years.items() %}
-        {% set style_index = year_styles[year] %}
-        {% set colour = colours[style_index % colours|length] %}
-        {% set dash = dashes[(style_index // (colours|length)) % (dashes|length)] %}
-        {% for point in points %}
-        {% if not loop.first %}
-        {% set previous = points[loop.index0 - 1] %}
-        {% if point.week.number == previous.week.number + 1 %}
-        <line x1="{{ previous.x }}" y1="{{ previous.y }}" x2="{{ point.x }}" y2="{{ point.y }}" stroke="{{ colour }}" stroke-dasharray="{{ dash }}" opacity=".8"/>
-        {% endif %}
-        {% endif %}
-        <a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=point.week.number, year=year) }}" aria-label="Investigate SOI {{ year }} week {{ point.week.number }}">
-          <circle cx="{{ point.x }}" cy="{{ point.y }}" r="3" fill="{{ 'var(--bs-body-bg)' if point.week.exceptions else colour }}" stroke="{{ colour }}">
-            <title>SOI {{ year }} week {{ point.week.number }}: {{ '{:,.2f}'.format(point.week.net_gbp) }} GBP{% if point.week.exceptions %}; quality flagged{% endif %}</title>
-          </circle>
-        </a>
-        {% endfor %}
-        {% endfor %}
-      </svg>
-      <div class="d-flex flex-wrap gap-3 small" aria-label="Financial year legend">
-        {% for year, points in chart_years.items() %}
-        {% set style_index = year_styles[year] %}
-        <span><svg width="24" height="10" aria-hidden="true"><line x1="0" y1="5" x2="24" y2="5" stroke="{{ colours[style_index % colours|length] }}" stroke-width="2" stroke-dasharray="{{ dashes[(style_index // (colours|length)) % (dashes|length)] }}"/></svg> SOI {{ year }}{% if not points %} (no completed values){% endif %}</span>
-        {% endfor %}
+      <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-2">
+        <h2 class="h5 mb-0" id="weekly-net-heading">Weekly trend</h2>
+        <div class="d-flex flex-wrap align-items-center gap-3">
+          <div class="btn-group btn-group-sm" role="group" aria-label="Measure">
+            {% for value, label in [('gbp', 'Net GBP'), ('ytd', 'Year to date'), ('orders', 'Orders'), ('average', 'GBP per order')] %}
+            <input type="radio" class="btn-check" name="intake-measure" id="measure-{{ value }}" value="{{ value }}"{% if loop.first %} checked{% endif %}>
+            <label class="btn btn-outline-primary" for="measure-{{ value }}">{{ label }}</label>
+            {% endfor %}
+          </div>
+          <div class="form-check form-switch mb-0">
+            <input class="form-check-input" type="checkbox" role="switch" id="intake-smooth">
+            <label class="form-check-label small" for="intake-smooth">4-week average</label>
+          </div>
+        </div>
       </div>
-      {% elif compare_years %}
-      <p class="mb-0">No completed weekly GBP values to compare in the selected years.</p>
-      {% elif chart_scale %}
-      {% set negative = profile.weeks | rejectattr('net_gbp', 'none') | selectattr('net_gbp', 'lt', 0) | list %}
-      {% set baseline = 96 if negative else 152 %}
-      {% set plot_height = baseline - 22 %}
-      {% set divisor = 1000 if chart_scale >= 1000 else 1 %}
-      {% set suffix = 'k' if divisor == 1000 else '' %}
-      <svg class="w-100 d-block text-primary" viewBox="0 0 624 194" role="img" aria-labelledby="weekly-chart-title weekly-chart-desc">
-        <title id="weekly-chart-title">Net GBP by financial week</title>
-        <desc id="weekly-chart-desc">Bars show weekly totals. Outlined bars mark partial or flagged weeks. A dot means zero; a gap means no usable data. See the coverage table for exact values.</desc>
-        <g fill="currentColor" font-size="10">
-          {% for fraction in (1, 0.5, 0) %}
-          {% set y = baseline - fraction * plot_height %}
-          <path d="M64 {{ y }}H613" stroke="currentColor" opacity="{{ '.5' if not fraction else '.2' }}"/>
-          <text x="58" y="{{ y + 3 }}" text-anchor="end">{{ '{:,.1f}'.format((chart_scale | float) * fraction / divisor) }}{{ suffix }}</text>
-          {% endfor %}
-          {% if negative %}
-          <path d="M64 {{ baseline + plot_height }}H613" stroke="currentColor" opacity=".2"/>
-          <text x="58" y="{{ baseline + plot_height + 3 }}" text-anchor="end">-{{ '{:,.1f}'.format((chart_scale | float) / divisor) }}{{ suffix }}</text>
-          {% endif %}
-          <text x="58" y="12" text-anchor="end">GBP</text>
-        </g>
-        {% for week in profile.weeks if week.number == 1 or week.number % 5 == 0 %}
-        <text x="{{ 70 + (week.number - 1) * 10.4 }}" y="183" fill="currentColor" font-size="10" text-anchor="middle">{{ week.number }}</text>
-        {% endfor %}
-        {% for week in profile.weeks if week.net_gbp is not none %}
-          {% set x = 70 + (week.number - 1) * 10.4 %}
-          {% set height = ((week.net_gbp | abs) / chart_scale * plot_height) | float %}
-          {% if week.net_gbp == 0 %}
-          <circle cx="{{ x }}" cy="{{ baseline }}" r="2" fill="currentColor"/>
-          {% else %}
-          <rect x="{{ x - 3.5 }}" y="{{ baseline - height if week.net_gbp > 0 else baseline }}" width="7" height="{{ height }}" rx="1"
-                {% if week.partial or week.exceptions %}fill="none" stroke="currentColor" stroke-dasharray="2 1"{% else %}fill="currentColor"{% endif %}>
-            <title>Week {{ week.number }}: {{ '{:,.2f}'.format(week.net_gbp) }} GBP</title>
-          </rect>
-          {% endif %}
-        {% endfor %}
-      </svg>
-      <p class="small text-muted mb-0">Financial weeks &middot; Outlined bars: partial or flagged &middot; Dot: zero &middot; Gap: no usable data</p>
-      {% else %}
-      <p class="mb-0">No usable weekly GBP values to plot.</p>
-      {% endif %}
+      <div class="ai-chart-frame"><canvas id="intake-trend-chart" aria-label="Weekly intake by financial week"></canvas></div>
+      <p class="small text-muted mb-0 mt-2" id="intake-chart-status">Bars: SOI {{ selected_year }}. Lines: comparison years. Pale bars are partial or flagged weeks.</p>
+      <script type="application/json" id="weekly-intake-data">{{ chart | tojson }}</script>
     </div>
   </section>
-  <section class="card mb-3" aria-labelledby="activity-heading">
+
+  <section class="card mb-3" aria-labelledby="yearly-heading">
     <div class="card-body">
-      <h2 class="h5" id="activity-heading">Order value and activity — {{ calendar }}</h2>
-      <p class="small text-muted">Compare these charts with weekly net GBP above. Counts use the same included, non-void releases as GBP: each order number is counted once per week, even if it has several releases. A multi-week order can count in each week. Partial and unavailable weeks are omitted; outlined marks indicate quality exceptions and may undercount activity.</p>
-      {% if activity %}
-      <div class="table-responsive" tabindex="0" aria-label="Scroll weekly activity chart horizontally">
-      <svg class="w-100 d-block ai-wide-chart" viewBox="0 0 640 200" role="img" aria-labelledby="activity-title activity-desc">
-        <title id="activity-title">Weekly included orders and releases</title>
-        <desc id="activity-desc">Grouped bars show distinct orders and included releases on the same count scale. See the table for exact values.</desc>
-        <path d="M70 40H600M70 160H600" stroke="currentColor" opacity=".2"/>
-        <g fill="currentColor" font-size="10"><text x="64" y="43" text-anchor="end">{{ activity_scale }}</text><text x="64" y="163" text-anchor="end">0</text><text x="70" y="183">Week 1</text><text x="600" y="183" text-anchor="end">Week 53</text></g>
-        {% for week, average in activity %}
-        {% set x = 70 + (week.number - 1) * 10 %}
-        {% for count, offset, colour, label in [(week.orders, -4, 'var(--ai-year-1)', 'orders'), (week.included, 0, 'var(--ai-year-2)', 'releases')] %}
-        {% set height = count / activity_scale * 120 %}
-        {% if count %}
-        <rect x="{{ x + offset }}" y="{{ 160 - height }}" width="4" height="{{ height }}" fill="{{ 'none' if week.exceptions else colour }}" stroke="{{ colour }}"><title>Week {{ week.number }}: {{ count }} {{ label }}{% if week.exceptions %}; quality flagged{% endif %}</title></rect>
-        {% else %}<circle cx="{{ x + offset + 2 }}" cy="160" r="1.5" fill="{{ colour }}"><title>Week {{ week.number }}: 0 {{ label }}</title></circle>{% endif %}
-        {% endfor %}
-        {% endfor %}
-      </svg>
-      </div>
-      <p class="small text-muted"><span style="color:var(--ai-year-1)">■</span> Distinct orders &middot; <span style="color:var(--ai-year-2)">■</span> Included releases &middot; outline: quality flagged</p>
-      <h3 class="h6">Average net GBP per included order</h3>
-      <p class="small text-muted">Weekly net GBP divided by distinct included orders in that week. Not an average complete order value when an order spans weeks. A week without included orders has no average, even if its net GBP is zero.</p>
-      {% if average_low is not none %}
-      {% set span = average_high - average_low %}
-      <div class="table-responsive" tabindex="0" aria-label="Scroll average order value chart horizontally">
-      <svg class="w-100 d-block text-primary ai-wide-chart" viewBox="0 0 640 200" role="img" aria-labelledby="average-title average-desc">
-        <title id="average-title">Average weekly net GBP per included order</title>
-        <desc id="average-desc">Points show completed weeks with an average. Gaps are not connected; hollow points are quality flagged. See the table for exact values.</desc>
-        <path d="M70 40H600M70 160H600" stroke="currentColor" opacity=".2"/>
-        <g fill="currentColor" font-size="10"><text x="64" y="43" text-anchor="end">{{ '{:,.0f}'.format(average_high) }}</text><text x="64" y="163" text-anchor="end">{{ '{:,.0f}'.format(average_low) }}</text><text x="70" y="183">Week 1</text><text x="600" y="183" text-anchor="end">Week 53</text></g>
-        {% for week, average in activity if average is not none %}
-        {% set x = 70 + (week.number - 1) * 10 %}
-        {% set y = 160 - ((average - average_low) / span * 120 if span else 60) %}
-        <a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=selected_year) }}" aria-label="Investigate {{ calendar }} week {{ week.number }}, average {{ '{:,.2f}'.format(average) }} GBP per order">
-          <circle cx="{{ x }}" cy="{{ y }}" r="3" fill="{{ 'var(--bs-body-bg)' if week.exceptions else 'currentColor' }}" stroke="currentColor"><title>Week {{ week.number }}: {{ '{:,.2f}'.format(average) }} GBP per order{% if week.exceptions %}; quality flagged{% endif %}</title></circle>
-        </a>
-        {% endfor %}
-      </svg>
-      </div>
-      {% else %}<p>No completed week has an included order.</p>{% endif %}
-      <details>
-        <summary>Weekly activity and values</summary>
-        <div class="table-responsive"><table class="table table-sm">
-          <thead><tr><th scope="col">Week</th><th scope="col">Status</th><th scope="col" class="text-end">Net GBP</th><th scope="col" class="text-end">Orders</th><th scope="col" class="text-end">Releases</th><th scope="col" class="text-end">GBP per order</th></tr></thead>
-          <tbody>{% for week, average in activity %}<tr>
-            <th scope="row"><a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=selected_year) }}">{{ week.number }}</a></th>
-            <td>{{ 'Quality flagged' if week.exceptions else 'Observed' }}</td><td class="text-end">{{ '{:,.2f}'.format(week.net_gbp) }}</td><td class="text-end">{{ week.orders }}</td><td class="text-end">{{ week.included }}</td><td class="text-end">{{ '{:,.2f}'.format(average) if average is not none else 'Unavailable' }}</td>
-          </tr>{% endfor %}</tbody>
-        </table></div>
-      </details>
-      {% else %}<p>No completed observed weeks to compare.</p>{% endif %}
-    </div>
-  </section>
-  <section class="card mb-3" aria-labelledby="concentration-heading">
-    <div class="card-body">
-      <h2 class="h5" id="concentration-heading">Customer concentration over time — {{ calendar }}</h2>
-      <p class="small text-muted">Each point is the share of weekly net GBP contributed by that week's five largest assigned customer IDs; the five may change each week. The denominator includes missing and conflicting IDs. Complete observed weeks only; hollow points are quality flagged. Net credits can make shares fall outside 0–100%; those weeks are listed in the table rather than plotted. A non-positive total has no share.</p>
-      {% if not customer_captured %}<p>Customer IDs were not captured in this extract.</p>
-      {% elif not concentration %}<p>No completed observed weeks to compare.</p>
-      {% else %}
-      <div class="table-responsive" tabindex="0" aria-label="Scroll customer concentration chart horizontally">
-      <svg class="w-100 d-block text-primary ai-wide-chart" viewBox="0 0 640 200" role="img" aria-labelledby="concentration-title concentration-desc">
-        <title id="concentration-title">Weekly top five customer share of net GBP</title>
-        <desc id="concentration-desc">Points show top-five customer share from zero to one hundred percent. Hollow points are quality flagged; unplottable shares are in the table.</desc>
-        <path d="M70 40H600M70 160H600" stroke="currentColor" opacity=".2"/>
-        <g fill="currentColor" font-size="10"><text x="64" y="43" text-anchor="end">100%</text><text x="64" y="163" text-anchor="end">0%</text><text x="70" y="183">Week 1</text><text x="600" y="183" text-anchor="end">Week 53</text></g>
-        {% for week, share, missing, conflicting in concentration if share is not none and 0 <= share <= 100 %}
-        <a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=selected_year) }}" aria-label="Investigate {{ calendar }} week {{ week.number }}, top five share {{ '{:.1f}'.format(share) }} percent">
-          <circle cx="{{ 70 + (week.number - 1) * 10 }}" cy="{{ 160 - share * 120 / 100 }}" r="3" fill="{{ 'var(--bs-body-bg)' if week.exceptions else 'currentColor' }}" stroke="currentColor"><title>Week {{ week.number }}: {{ '{:.1f}'.format(share) }}%{% if week.exceptions %}; quality flagged{% endif %}</title></circle>
-        </a>
-        {% endfor %}
-      </svg>
-      </div>
-      <details>
-        <summary>Weekly concentration and unassigned value</summary>
-        <div class="table-responsive"><table class="table table-sm">
-          <thead><tr><th scope="col">Week</th><th scope="col">Status</th><th scope="col" class="text-end">Net GBP</th><th scope="col" class="text-end">Top five share</th><th scope="col" class="text-end">Missing ID GBP</th><th scope="col" class="text-end">Conflicting ID GBP</th></tr></thead>
-          <tbody>{% for week, share, missing, conflicting in concentration %}<tr>
-            <th scope="row"><a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=selected_year) }}">{{ week.number }}</a></th>
-            <td>{{ 'Quality flagged' if week.exceptions else 'Observed' }}</td><td class="text-end">{{ '{:,.2f}'.format(week.net_gbp) }}</td><td class="text-end">{{ '{:.1f}%'.format(share) if share is not none else 'Unavailable' }}</td><td class="text-end">{{ '{:,.2f}'.format(missing) }}</td><td class="text-end">{{ '{:,.2f}'.format(conflicting) }}</td>
-          </tr>{% endfor %}</tbody>
-        </table></div>
-      </details>
-      {% endif %}
-      <p class="small text-muted mb-0 mt-2">Use these descriptive results to <a href="{{ url_for('forecasting.feature_decisions', extract_id=extract.id) }}">record feature evidence</a>. Current-week activity or customer mix is not known in advance; historical cutoff availability still needs verification.</p>
-    </div>
-  </section>
-  <section class="card mb-3" aria-labelledby="mix-heading">
-    <div class="card-body">
-      <h2 class="h5" id="mix-heading">Product and customer mix</h2>
-      <p class="text-muted">
-        {{ calendar }} included releases in completed weeks only. Flagged weeks contribute their retained totals.
-        Missing or conflicting labels stay in net GBP but are not assigned to a category.
-        This describes the saved extract; it does not select forecast inputs.
-      </p>
+      <h2 class="h5" id="yearly-heading">Yearly totals</h2>
+      <p class="small text-muted">Completed weeks with GBP and no release exceptions. Growth compares the weeks available in both years.</p>
       <div class="table-responsive">
         <table class="table table-sm align-middle mb-0">
-          <caption class="visually-hidden">Coverage, activity and concentration by dimension</caption>
+          <thead><tr>
+            <th scope="col">Financial year</th>
+            <th scope="col" class="text-end">Weeks</th>
+            <th scope="col" class="text-end">Net GBP</th>
+            <th scope="col" class="text-end">Orders</th>
+            <th scope="col" class="text-end">Average week GBP</th>
+            <th scope="col" class="text-end">Growth vs previous year</th>
+            <th scope="col">Weeks compared</th>
+          </tr></thead>
+          <tbody>
+            {% for total in year_totals %}
+            <tr{% if total.year == selected_year %} class="table-active"{% endif %}>
+              <th scope="row"><a href="{{ view_href(total.year, compare_years) }}"{% if total.year == selected_year %} aria-current="true"{% endif %}>SOI {{ total.year }}</a></th>
+              <td class="text-end">{{ total.weeks }}</td>
+              <td class="text-end">{{ '{:,.2f}'.format(total.net_gbp) }}</td>
+              <td class="text-end">{{ '{:,}'.format(total.orders) }}</td>
+              <td class="text-end">{{ '{:,.2f}'.format(total.average_gbp) if total.average_gbp is not none else '—' }}</td>
+              <td class="text-end{% if total.growth is not none %} {{ 'text-success' if total.growth >= 0 else 'text-danger' }}{% endif %}"
+                  {% if total.growth is not none %}title="{{ '{:,.2f}'.format(total.current_gbp) }} vs {{ '{:,.2f}'.format(total.previous_gbp) }} GBP"{% endif %}>
+                {% if total.growth is not none %}{{ '{:+.1f}%'.format(total.growth) }}{% else %}—{% endif %}
+              </td>
+              <td class="small">{% if total.compared_weeks %}{{ total.compared_weeks | length }} weeks ({{ week_ranges(total.compared_weeks) }}){% else %}No previous year{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="card mb-3" aria-labelledby="mix-heading">
+    <div class="card-body">
+      <h2 class="h5" id="mix-heading">Product and customer mix — SOI {{ selected_year }}</h2>
+      <p class="small text-muted">Completed weeks only. Select a dimension to see its breakdown.</p>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0 ai-mix-table">
+          <caption class="visually-hidden">Coverage, activity and concentration by dimension. Expand a dimension for its breakdown.</caption>
           <thead><tr>
             <th scope="col">Dimension</th>
             <th scope="col" class="text-end">Categories</th>
@@ -234,17 +127,26 @@
             <th scope="col" class="text-end">Missing labels</th>
             <th scope="col" class="text-end">Conflicting labels</th>
           </tr></thead>
+          {% for axis in mix_axes %}
+          {% set summary = mix_summaries.get(axis) %}
+          {% set panel = 'mix-breakdown-' ~ loop.index %}
+          {% set expandable = summary is not none and summary.observed_weeks and summary.breakdown %}
           <tbody>
-            {% for axis in mix_axes %}
-            {% set summary = mix_summaries.get(axis) %}
             <tr>
-              <th scope="row">{{ axis }}</th>
+              <th scope="row">
+                {% if expandable %}
+                <button class="btn btn-link p-0 text-start fw-semibold ai-mix-toggle collapsed" type="button"
+                        data-bs-toggle="collapse" data-bs-target="#{{ panel }}" aria-expanded="false" aria-controls="{{ panel }}">
+                  <i class="bi bi-chevron-right" aria-hidden="true"></i> {{ axis }}
+                </button>
+                {% else %}{{ axis }}{% endif %}
+              </th>
               {% if summary is none %}
               <td colspan="5" class="text-muted">Not captured</td>
               {% elif not summary.observed_weeks %}
               <td colspan="5" class="text-muted">No usable completed weeks</td>
               {% else %}
-              <td class="text-end">{{ summary.categories }}</td>
+              <td class="text-end">{{ '{:,}'.format(summary.categories) }}</td>
               <td class="text-end">
                 {% if summary.median_active_weeks is not none %}
                 {{ '{:g}'.format(summary.median_active_weeks) }} of {{ summary.observed_weeks }}
@@ -267,78 +169,122 @@
               {% endfor %}
               {% endif %}
             </tr>
-            {% endfor %}
+            {% if expandable %}
+            {% set total = (summary.breakdown | map(attribute='1.gbp') | sum) + summary.missing.gbp + summary.conflicting.gbp %}
+            <tr class="collapse ai-mix-detail" id="{{ panel }}">
+              <td colspan="6">
+                {% if axis == 'Customer' %}
+                {% if concentration %}
+                <h3 class="h6 mt-1">Top five customers' share of each week</h3>
+                <div class="ai-chart-frame ai-chart-frame-sm mb-3"><canvas id="intake-concentration-chart" aria-label="Top five customer share by financial week"></canvas></div>
+                {% endif %}
+                <p class="small text-muted mb-2">{% if customer_names_captured %}Names are from this saved extract.{% else %}Names are current labels from local orders.{% endif %}</p>
+                {% endif %}
+                <div class="ai-mix-scroll">
+                  <table class="table table-sm table-hover align-middle mb-0">
+                    <thead><tr>
+                      <th scope="col" class="text-end">#</th>
+                      {% if axis == 'Customer' %}<th scope="col">Customer name</th><th scope="col">Customer ID</th>{% else %}<th scope="col">{{ axis }}</th>{% endif %}
+                      <th scope="col" class="text-end">Net GBP</th>
+                      <th scope="col" class="text-end">Share</th>
+                      <th scope="col" class="text-end">Releases</th>
+                      <th scope="col" class="text-end">Active weeks</th>
+                    </tr></thead>
+                    <tbody>
+                      {% for label, value, active_weeks in summary.breakdown %}
+                      <tr>
+                        <td class="text-end text-muted">{{ loop.index }}</td>
+                        {% if axis == 'Customer' %}
+                        <td>{{ customer_names[label[0]] }}</td><th scope="row">{{ label[0] }}</th>
+                        {% else %}
+                        <th scope="row">{{ label | join(' · ') }}</th>
+                        {% endif %}
+                        <td class="text-end">{{ '{:,.2f}'.format(value.gbp) }}</td>
+                        <td class="text-end">{{ '{:.1f}%'.format(100 * value.gbp / total) if total > 0 else '—' }}</td>
+                        <td class="text-end">{{ '{:,}'.format(value.releases) }}</td>
+                        <td class="text-end">{{ active_weeks }} of {{ summary.observed_weeks }}</td>
+                      </tr>
+                      {% endfor %}
+                    </tbody>
+                  </table>
+                </div>
+                {% if axis == 'Customer' and concentration %}
+                <details class="mt-2">
+                  <summary>Weekly concentration and unassigned value</summary>
+                  <div class="table-responsive"><table class="table table-sm">
+                    <thead><tr><th scope="col">Week</th><th scope="col">Status</th><th scope="col" class="text-end">Net GBP</th><th scope="col" class="text-end">Top five share</th><th scope="col" class="text-end">Missing ID GBP</th><th scope="col" class="text-end">Conflicting ID GBP</th></tr></thead>
+                    <tbody>{% for week, share, missing, conflicting in concentration %}<tr>
+                      <th scope="row"><a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=selected_year) }}">{{ week.number }}</a></th>
+                      <td>{{ 'Flagged' if week.exceptions else 'Observed' }}</td><td class="text-end">{{ '{:,.2f}'.format(week.net_gbp) }}</td><td class="text-end">{{ '{:.1f}%'.format(share) if share is not none else 'Unavailable' }}</td><td class="text-end">{{ '{:,.2f}'.format(missing) }}</td><td class="text-end">{{ '{:,.2f}'.format(conflicting) }}</td>
+                    </tr>{% endfor %}</tbody>
+                  </table></div>
+                </details>
+                {% endif %}
+              </td>
+            </tr>
+            {% endif %}
           </tbody>
+          {% endfor %}
         </table>
       </div>
-      {% set customer_summary = mix_summaries.get('Customer') %}
-      {% if customer_summary and customer_summary.breakdown %}
-      <details class="mt-3">
-        <summary class="fw-semibold">Customer breakdown ({{ customer_summary.categories }})</summary>
-        <p class="small text-muted mt-2">
-          Grouped by saved customer ID, not name.
-          {% if customer_names_captured %}Names are from this saved extract.
-          {% else %}Names are current labels from local operational orders, not historical values; they may change or be unavailable.{% endif %}
-          Missing or conflicting customer IDs remain in the totals above and are not assigned to a customer.
-        </p>
-        <div class="table-responsive">
-          <table class="table table-sm align-middle">
-            <thead><tr><th scope="col">Customer name</th><th scope="col">Customer ID</th><th scope="col" class="text-end">Net GBP</th><th scope="col" class="text-end">Releases</th><th scope="col" class="text-end">Active weeks</th></tr></thead>
-            <tbody>{% for label, value, active_weeks in customer_summary.breakdown %}
-              <tr><td>{{ customer_names[label[0]] }}</td><th scope="row">{{ label[0] }}</th><td class="text-end">{{ '{:,.2f}'.format(value.gbp) }}</td><td class="text-end">{{ value.releases }}</td><td class="text-end">{{ active_weeks }}</td></tr>
-            {% endfor %}</tbody>
+      <p class="small text-muted mb-0 mt-2"><a href="{{ url_for('forecasting.feature_decisions', extract_id=extract.id) }}">Record feature evidence</a> for any input worth testing.</p>
+    </div>
+  </section>
+
+  <section class="card mb-3" aria-labelledby="values-heading">
+    <div class="card-body">
+      <h2 class="h5" id="values-heading">Weekly values — SOI {{ selected_year }}</h2>
+      <p class="small text-muted mb-2">
+        {{ profile.outside_calendar }} dated releases outside SOI {{ selected_year }}.
+        {% for label, count in profile.issues | dictsort %}{{ label }}: {{ count }}.{{ ' ' if not loop.last }}{% endfor %}
+      </p>
+      <details>
+        <summary>Show all {{ profile.weeks | length }} weeks</summary>
+        <div class="table-responsive mt-2">
+          <table class="table table-sm table-striped align-middle">
+            <caption class="visually-hidden">Release counts and GBP values by financial week</caption>
+            <thead><tr>
+              <th scope="col">Week</th><th scope="col">Dates</th><th scope="col">Status</th>
+              <th scope="col" class="text-end">Net GBP</th><th scope="col" class="text-end">Orders</th><th scope="col" class="text-end">GBP per order</th>
+              <th scope="col" class="text-end">Releases</th><th scope="col" class="text-end">Included</th>
+              <th scope="col" class="text-end">Voided</th><th scope="col" class="text-end">Exceptions</th>
+              <th scope="col" class="text-end">Void GBP excluded</th>
+            </tr></thead>
+            <tbody>
+              {% for week in profile.weeks %}
+              <tr>
+                <th scope="row">{% if week.releases %}<a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=selected_year) }}" aria-label="Investigate SOI {{ selected_year }} week {{ week.number }}">{{ week.number }}</a>{% else %}{{ week.number }}{% endif %}</th>
+                <td class="text-nowrap">{{ week.start | uk_date }} to {{ week.end | uk_date }}</td>
+                <td>
+                  {% if week.partial %}<div>Partial week</div>{% endif %}
+                  {% if week.net_gbp is none and shutdown_names.get(week.start) %}<div>Shutdown</div>
+                  {% elif week.possible_shutdown %}<div>Possible shutdown</div>{% endif %}
+                  {% if week.net_gbp is none %}{% if not shutdown_names.get(week.start) %}<div>No usable observations</div>{% endif %}
+                  {% elif week.exceptions %}<div>Flagged: exceptions excluded</div>
+                  {% elif not week.partial and not week.possible_shutdown %}Observed{% endif %}
+                </td>
+                <td class="text-end">{{ '{:,.2f}'.format(week.net_gbp) if week.net_gbp is not none else 'Unavailable' }}</td>
+                <td class="text-end">{{ week.orders }}</td>
+                <td class="text-end">{{ '{:,.2f}'.format(week.net_gbp / week.orders) if week.net_gbp is not none and week.orders else 'Unavailable' }}</td>
+                <td class="text-end">{{ week.releases }}</td><td class="text-end">{{ week.included }}</td>
+                <td class="text-end">{{ week.voided }}</td><td class="text-end">{{ week.exceptions }}</td>
+                <td class="text-end">{{ '{:,.2f}'.format(week.void_gbp) if week.net_gbp is not none else 'Unavailable' }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
           </table>
         </div>
       </details>
-      {% endif %}
     </div>
   </section>
-  <section class="mb-3" aria-labelledby="coverage-heading">
-    <h2 class="h5" id="coverage-heading">Coverage and exclusions</h2>
-    <p>{{ profile.outside_calendar }} dated releases outside {{ calendar }}.</p>
-    {% if profile.issues %}
-    <ul>
-      {% for label, count in profile.issues | dictsort %}
-      <li>{{ label }}: {{ count }}</li>
-      {% endfor %}
-    </ul>
-    {% endif %}
-    <div class="table-responsive">
-      <table class="table table-sm table-striped align-middle">
-        <caption>Release counts and GBP values by financial week</caption>
-        <thead><tr>
-          <th scope="col">Week</th><th scope="col">Dates</th><th scope="col">Coverage</th>
-          <th scope="col" class="text-end">Releases</th><th scope="col" class="text-end">Included</th>
-          <th scope="col" class="text-end">Voided</th><th scope="col" class="text-end">Exceptions</th>
-          <th scope="col" class="text-end">Net GBP</th><th scope="col" class="text-end">Void GBP excluded</th>
-        </tr></thead>
-        <tbody>
-          {% for week in profile.weeks %}
-          <tr>
-            <th scope="row">{% if not week.partial %}<a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=selected_year) }}" aria-label="Investigate {{ calendar }} week {{ week.number }}">{{ week.number }}</a>{% else %}{{ week.number }}{% endif %}</th><td>{{ week.start | uk_date }} to {{ week.end | uk_date }}</td>
-            <td>
-              {% if week.partial %}<div>Partial week</div>{% endif %}
-              {% if week.possible_shutdown %}<div>Possible shutdown</div>{% endif %}
-              {% if week.net_gbp is none %}<div>No usable observations</div>
-              {% elif week.exceptions %}<div>Incomplete: exceptions excluded</div>
-              {% elif not week.partial and not week.possible_shutdown %}Observed{% endif %}
-            </td>
-            <td class="text-end">{{ week.releases }}</td><td class="text-end">{{ week.included }}</td>
-            <td class="text-end">{{ week.voided }}</td><td class="text-end">{{ week.exceptions }}</td>
-            <td class="text-end">{{ '{:,.2f}'.format(week.net_gbp) if week.net_gbp is not none else 'Unavailable' }}</td>
-            <td class="text-end">{{ '{:,.2f}'.format(week.void_gbp) if week.net_gbp is not none else 'Unavailable' }}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  </section>
+  <script src="{{ url_for('static', filename='js/modules/weekly_intake_charts.js') }}" defer></script>
   {% endif %}
   <details class="card mt-3">
     <summary class="card-header">Calculation details</summary>
     <div class="card-body small text-muted">
       Captured {{ extract.captured_at | utcfmt('uk-datetime') }} &middot; Extract rules: {{ extract.rules_version }} &middot; Analysis rules: {{ rules }}.
-      One consistent main observation is counted per release. These are saved observations, not historical month-end snapshots or an approved training dataset.
+      Net GBP by Epicor order date, excluding voided releases. Orders count each order number once per week.
+      GBP per order divides weekly net GBP by those orders. Top five customer share includes missing and conflicting customer IDs in the total.
     </div>
   </details>
 </div>

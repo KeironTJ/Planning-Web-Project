@@ -123,6 +123,21 @@ def test_compare_scores_every_model_on_the_last_twelve_completed_weeks(db_sessio
         assert test_shutdown == [0.0]
 
 
+def test_block_wape_scores_complete_four_week_totals_and_range_uses_held_out_weeks():
+    test = [mc.Week(FIRST + timedelta(weeks=i), 100.0, i == 2) for i in range(8)]
+    test[5].actual = None
+    values = [110.0, 90.0, 0.0, 120.0] + [100.0] * 4
+
+    # First block: |320 - 400| / 400; second block skipped for its unusable week.
+    assert mc.block_wape(values, test) == pytest.approx(20.0)
+
+    errors_only = [mc.Week(FIRST + timedelta(weeks=i), 100.0, False) for i in range(5)]
+    result = mc.likely_range([110.0, 120.0, 130.0, 140.0, 150.0], errors_only)
+    # 80th percentile of 10..50 is 40; the largest error is outside a range built from the other four.
+    assert result == {"half_width": 40.0, "hits": 4, "weeks": 5}
+    assert mc.likely_range([110.0, None], errors_only[:2]) is None
+
+
 def test_issue_saves_twelve_weeks_from_next_monday_once_per_extract(db_session, fast_sarima, planner_user):
     extract = make_extract(db_session)
 
@@ -149,10 +164,17 @@ def test_forecast_page_compares_issues_and_feeds_monitoring(
     assert response.request.path == "/ai-tools/forecast"
     assert "Lowest MAE" in html and "Gradient boosting" in html and "Issue forecast" in html
     assert "WAPE" in html and "Bias GBP" in html and "Skill vs baseline" in html
+    assert "Most accurate model" in html and "4-week WAPE" in html
+    assert "Weekly error by model" in html and "Data, settings and events" in html
+    assert "How to read the scores" in html
+    assert "4-week totals and relative error" in html and "Relative weekly error" in html
 
     response = client.post("/ai-tools/forecast/issue", data={"extract_id": extract.id}, follow_redirects=True)
 
     assert "Forecast issued" in response.get_data(as_text=True)
+    issued_html = client.get("/ai-tools/forecast").get_data(as_text=True)
+    assert "Forecast range (80%)" in issued_html
+    assert "not a guarantee" not in issued_html
     assert ForecastIssuedPrediction.query.filter_by(cohort=mc.COHORT).count() == len(mc.MODELS) * mc.HORIZON
     monitoring = client.get(f"/ai-tools/forecasts/monitoring?actual_extract_id={extract.id}")
     assert f"Cohort {mc.COHORT}" in monitoring.get_data(as_text=True)

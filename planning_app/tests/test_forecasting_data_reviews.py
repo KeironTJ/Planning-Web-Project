@@ -62,11 +62,16 @@ from app.forecasting.weekly_intake import (
     IntakeWeek,
     customer_concentration,
     explore_weekly_intake,
+    financial_year,
     financial_year_start,
     score_forecasts,
     seasonal_heatmap,
+    summarize_lag_profile,
+    summarize_seasonal_profile,
     summarize_time_patterns,
     summarize_weekly_distribution,
+    week_ranges,
+    yearly_totals,
 )
 from app.sales.orders.models import SalesOrder
 from scripts.weekly_intake_review import (
@@ -84,6 +89,10 @@ from .conftest import login
 
 
 PAGE = "/ai-tools/data-readiness"
+
+
+def intake_chart(page_html):
+    return json.loads(page_html.split('id="weekly-intake-data">', 1)[1].split("</script>", 1)[0])
 
 
 def add_source(session, **overrides):
@@ -259,12 +268,12 @@ def test_adjustment_recalculates_findings_and_release_only_date(db_session, plan
 
 
 def test_finding_planned_rows_count_active_adjustment_scope(db_session, planner_user, client):
-    add_source(db_session, order_received_date=None, release_qty=Decimal("0"))
-    add_source(db_session, order_received_date=None, assembly_seq=1, job_num="J2")
-    add_source(db_session, order_received_date=None, rel_num=2, job_num="J3")
-    add_source(db_session, order_num=13, order_received_date=None, job_num="J4")
-    add_source(db_session, order_num=13, order_received_date=None, assembly_seq=1, job_num="J5")
-    add_source(db_session, order_num=14, order_received_date=None, job_num="J6")
+    add_source(db_session, req_date=None, release_qty=Decimal("0"))
+    add_source(db_session, req_date=None, assembly_seq=1, job_num="J2")
+    add_source(db_session, req_date=None, rel_num=2, job_num="J3")
+    add_source(db_session, order_num=13, req_date=None, job_num="J4")
+    add_source(db_session, order_num=13, req_date=None, assembly_seq=1, job_num="J5")
+    add_source(db_session, order_num=14, req_date=None, job_num="J6")
     source = save_va05_extract(planner_user.id)
     rows = ForecastDataRecord.query.filter_by(extract_id=source.id).order_by(ForecastDataRecord.id).all()
     login(client, planner_user.email, "Planner!Pass1234")
@@ -276,12 +285,12 @@ def test_finding_planned_rows_count_active_adjustment_scope(db_session, planner_
         assert match is not None
         return int(match.group(1).replace(",", ""))
 
-    assert planned_count("missing_received") == 0
+    assert planned_count("missing_ship_by") == 0
     change = save_adjustment(
         rows[0].id, "correct", {"release_qty": "5"}, "Evidence",
         planner_user.id, source.capture_identity, 0,
     )
-    assert planned_count("missing_received") == 1
+    assert planned_count("missing_ship_by") == 1
     assert planned_count("nonpositive_qty") == 1
     change = save_adjustment(
         rows[0].id, "correct",
@@ -291,7 +300,7 @@ def test_finding_planned_rows_count_active_adjustment_scope(db_session, planner_
     exclusion = save_adjustment(
         rows[3].id, "exclude", {}, "Evidence", planner_user.id, source.capture_identity, 0,
     )
-    assert planned_count("missing_received") == 5
+    assert planned_count("missing_ship_by") == 5
     assert planned_count("nonpositive_qty") == 1
 
     derived = create_adjusted_extract(source.id, source.capture_identity, exclusion.id, planner_user.id)
@@ -303,12 +312,12 @@ def test_finding_planned_rows_count_active_adjustment_scope(db_session, planner_
         rows[0].id, "clear", {}, "No longer needed",
         planner_user.id, source.capture_identity, change.id,
     )
-    assert planned_count("missing_received") == 2
+    assert planned_count("missing_ship_by") == 2
     save_adjustment(
         rows[3].id, "correct", {"release_qty": "5"}, "Replaced exclusion",
         planner_user.id, source.capture_identity, exclusion.id,
     )
-    assert planned_count("missing_received") == 1
+    assert planned_count("missing_ship_by") == 1
 
 
 def test_selected_row_exclusions_preserve_other_rows_and_provenance(db_session, planner_user, client):
@@ -852,6 +861,27 @@ def test_seasonality_index_excludes_flags_partials_and_nonpositive_medians():
     assert heatmap[2024] == (Decimal(0), {})
 
 
+def test_yearly_growth_compares_only_weeks_usable_in_both_years():
+    def week(year, number, value, *, partial=False, exceptions=0, orders=1):
+        return IntakeWeek(
+            number, financial_year_start(year) + timedelta(weeks=number - 1),
+            partial, False, net_gbp=Decimal(value) if value is not None else None,
+            exceptions=exceptions, orders=orders,
+        )
+
+    totals = {total.year: total for total in yearly_totals({
+        2024: [week(2024, 1, 100), week(2024, 2, 100), week(2024, 3, 100), week(2024, 4, 500)],
+        2025: [week(2025, 1, 120, orders=3), week(2025, 2, 900, exceptions=1),
+               week(2025, 3, 130), week(2025, 4, 50, partial=True), week(2025, 5, None)],
+    })}
+    current = totals[2025]
+    assert (current.weeks, current.net_gbp, current.orders, current.average_gbp) == (2, 250, 4, 125)
+    assert current.compared_weeks == (1, 3)
+    assert (current.current_gbp, current.previous_gbp, current.growth) == (250, 200, 25)
+    assert totals[2024].growth is None and totals[2024].compared_weeks == ()
+    assert week_ranges([1, 2, 3, 5, 7, 8]) == "1–3, 5, 7–8"
+
+
 def test_weekly_review_exports_and_benchmarks_without_bridging_gaps(tmp_path):
     database = tmp_path / "capture.db"
     output = tmp_path / "review.csv"
@@ -1157,11 +1187,71 @@ def test_time_pattern_lags_report_outlier_sensitivity_and_constant_values():
     assert without_outliers[0].pairs == 4 and without_outliers[0].correlation is None
 
 
+def test_seasonal_profile_reports_typical_gbp_and_normalized_middle_range():
+    def year(start_year, values):
+        start = financial_year_start(start_year)
+        return [
+            IntakeWeek(
+                number=index,
+                start=start + timedelta(weeks=index - 1),
+                partial=partial,
+                possible_shutdown=False,
+                net_gbp=Decimal(value) if value is not None else None,
+                exceptions=exceptions,
+            )
+            for index, value, partial, exceptions in values
+        ]
+
+    profile = summarize_seasonal_profile({
+        2024: year(2024, [(1, "10", False, 0), (2, "20", False, 0), (3, "900", False, 1)]),
+        2025: year(2025, [(1, "20", False, 0), (2, "40", False, 0), (3, "30", True, 0)]),
+        2026: year(2026, [(1, "30", False, 0), (2, "90", False, 0)]),
+    })
+
+    assert profile[0]["week"] == 1
+    assert profile[0]["gbp"] == {
+        "median": Decimal("20"), "lower": Decimal("15"), "upper": Decimal("25"), "count": 3,
+    }
+    assert profile[0]["ratio"]["median"] == Decimal(200) / Decimal(3)
+    assert abs(profile[0]["ratio"]["lower"] - Decimal(175) / Decimal(3)) < Decimal("1e-25")
+    assert abs(profile[0]["ratio"]["upper"] - Decimal(200) / Decimal(3)) < Decimal("1e-25")
+    assert profile[0]["ratio"]["count"] == 3
+    assert profile[1]["gbp"] == {
+        "median": Decimal(40), "lower": Decimal(30), "upper": Decimal(65), "count": 3,
+    }
+    assert profile[2]["gbp"]["count"] == 0
+
+
+def test_lag_profile_preserves_gaps_quality_flags_and_outlier_sensitivity():
+    weeks = []
+    start = financial_year_start(2024)
+    for index in range(1, 61):
+        week_start = start + timedelta(weeks=index - 1)
+        year = financial_year(week_start)
+        number = (week_start - financial_year_start(year)).days // 7 + 1
+        weeks.append(IntakeWeek(
+            number=number,
+            start=week_start,
+            partial=index == 30,
+            possible_shutdown=False,
+            net_gbp=None if index == 10 else Decimal(10_000 if index == 8 else index % 13 + 1),
+            exceptions=int(index == 20),
+        ))
+
+    all_lags, clean_lags = summarize_lag_profile(weeks)
+
+    assert len(all_lags) == len(clean_lags) == 52
+    assert (all_lags[0].pairs, clean_lags[0].pairs) == (53, 51)
+    assert (all_lags[51].pairs, clean_lags[51].pairs) == (8, 7)
+    assert all_lags[51].correlation is not None
+    assert clean_lags[51].correlation is not None
+
+
 def test_time_patterns_page_shows_history_and_common_benchmark(client, planner_user, db_session):
     extract = ForecastDataExtract(
         captured_at=datetime(2026, 1, 21, tzinfo=timezone.utc),
         captured_by_id=planner_user.id, source="bskyVA05v1", rules_version="test",
-        row_count=5, content_hash="test",
+        row_count=6, content_hash="test",
         source_settings={"capture_environment": "testing", "fields": list(REQUIRED_FIELDS)},
         summary={},
     )
@@ -1170,6 +1260,7 @@ def test_time_patterns_page_shows_history_and_common_benchmark(client, planner_u
     for index, (order_date, amount) in enumerate([
         ("2025-01-06", "10"), ("2025-01-13", "20"),
         ("2025-12-29", "30"), ("2026-01-05", "40"), ("2025-01-20", None),
+        ("2024-12-30", "5"),
     ], start=1):
         db_session.add(ForecastDataRecord(
             extract_id=extract.id, source_row_id=index,
@@ -1180,31 +1271,86 @@ def test_time_patterns_page_shows_history_and_common_benchmark(client, planner_u
     db_session.commit()
     login(client, planner_user.email, "Planner!Pass1234")
 
-    response = client.get(f"{PAGE}/extracts/{extract.id}/time-patterns")
+    path = f"{PAGE}/extracts/{extract.id}/time-patterns"
+    response = client.get(path)
 
     assert response.status_code == 200
     html = " ".join(response.get_data(as_text=True).split())
     assert "SOI 2025" in html and "SOI 2026" in html
     assert "Unavailable (not zero)" in html
     assert "Same financial week last year" in html
-    assert "Inspect 1 common target weeks" in html
-    assert "not what was known at each historical cutoff" in html
+    assert "Inspect 1 common target week" in html
+    assert "Select an available week to investigate." in html
+    assert "not what was known at each historical cutoff" not in html
     assert "Financial-week seasonality heatmap" in html
+    assert 'id="seasonality-chart"' in html
+    assert "Weekly trends by financial year" not in html
     assert "50 percent of annual median" in html and "150 percent of annual median" in html
     assert "week 3, unavailable, quality flagged" in html and "F/—" in html
     assert 'aria-label="Intake analysis"' in html
-    assert 'aria-label="Sections within Weekly intake"' in html
-    assert 'aria-label="Sections within Time patterns and lags"' in html
+    assert 'aria-current="page">Time patterns and lags</a>' in html
+    assert 'aria-label="On this page"' in html
+    assert "Next: Customer changes" in html
+    assert "weekly-net-heading" not in html
     for anchor in ("seasonality-heading", "trends-heading", "lags-heading", "benchmark-heading"):
         assert f'href="#{anchor}"' in html and f'id="{anchor}"' in html
     assert 'class="ai-year-detail"' in html
     assert f"/extracts/{extract.id}/weeks/1?year=2026" in html
-    assert ForecastDataRecord.query.filter_by(extract_id=extract.id).count() == 5
+    assert html.count('ai-seasonality-table"') == 1
+    assert 'aria-label="Full-year seasonality heatmap"' in html
+    chart = json.loads(re.search(r'id="seasonality-data">(.*?)</script>', html).group(1))
+    series = {row["year"]: row["weeks"] for row in chart}
+    assert {year: len(weeks) for year, weeks in series.items()} == {2026: 53, 2025: 53, 2024: 53}
+    assert series[2025][0]["gbp"] == 10 and series[2025][0]["ratio"] == 50
+    assert series[2025][2]["gbp"] is None and series[2025][2]["flagged"]
+    assert series[2025][2]["ratio"] is None
+    assert series[2026][2]["gbp"] is None and series[2026][2]["ratio"] is None
+    assert series[2024][52]["gbp"] == 5
+    assert series[2025][52]["gbp"] is None and series[2025][52]["ratio"] is None
+    profile_data = json.loads(
+        re.search(r'id="seasonality-profile-data">(.*?)</script>', html).group(1),
+    )
+    assert profile_data[0]["week"] == 1
+    assert profile_data[0]["gbp"] == {
+        "median": 25.0, "lower": 17.5, "upper": 32.5, "count": 2,
+    }
+    lag_profile = json.loads(re.search(r'id="lag-profile-data">(.*?)</script>', html).group(1))
+    assert len(lag_profile["lags"]) == 52
+    assert lag_profile["lags"][0] == 1 and lag_profile["lags"][-1] == 52
+    assert len(lag_profile["all_pairs"]) == len(lag_profile["without_outliers_pairs"]) == 52
+    assert "SOI 2024 week 53: 5.00 GBP" in html
+    assert "SOI 2025 week 53: not in calendar" in html
+    benchmark = html.split('id="benchmark-heading"', 1)[1]
+    previous, seasonal = benchmark.split(">Previous week", 1)[1].split("Same financial week last year", 1)
+    assert "Lower error" in previous.split("</tr>", 1)[0]
+    assert "Lower error" not in seasonal.split("</tr>", 1)[0]
+
+    filtered = client.get(path + "?year=2025")
+    assert filtered.status_code == 200
+    filtered_html = " ".join(filtered.get_data(as_text=True).split())
+    assert 'aria-current="true">SOI 2025</a>' in filtered_html
+    assert filtered_html.count('ai-seasonality-table"') == 1
+    assert 'aria-label="Full-year seasonality heatmap"' in filtered_html
+    assert 'aria-label="Heatmap quarter"' not in filtered_html
+    assert "SOI 2024 week 53: 5.00 GBP" in filtered_html
+    records = filtered_html.split('<details class="ai-year-detail" open>', 1)[1].split("</details>", 1)[0]
+    assert "Show weekly records for SOI 2025" in records
+    assert f"/extracts/{extract.id}/weeks/1?year=2025" in records
+    assert "06/01/2025 to 12/01/2025" in records and ">10.00</td>" in records
+    assert "Inspect 1 common target week" in filtered_html
+    assert f'{path}?year=2026#trends-heading' in filtered_html
+    assert client.get(path + "?year=2023").status_code == 400
+    assert ForecastDataRecord.query.filter_by(extract_id=extract.id).count() == 6
     assert ForecastDataNote.query.filter_by(extract_id=extract.id).count() == 0
 
 
+@pytest.mark.parametrize(("amounts", "bands"), [
+    ((0, 50, 100, 150, 200), (1, 2, 3, 4, 4)),
+    ((0, 0, 0, 0, 0), (None, None, None, None, None)),
+    ((-100, -100, -100, -100, -100), (None, None, None, None, None)),
+])
 def test_seasonality_heatmap_colour_bands_follow_unrounded_boundaries(
-    client, planner_user, db_session,
+    client, planner_user, db_session, amounts, bands,
 ):
     extract = ForecastDataExtract(
         captured_at=datetime(2026, 1, 21, tzinfo=timezone.utc),
@@ -1215,7 +1361,7 @@ def test_seasonality_heatmap_colour_bands_follow_unrounded_boundaries(
     )
     db_session.add(extract)
     db_session.flush()
-    for number, amount in enumerate((0, 50, 100, 150, 200), 1):
+    for number, amount in enumerate(amounts, 1):
         order_date = financial_year_start(2025) + timedelta(weeks=number - 1)
         db_session.add(ForecastDataRecord(
             extract_id=extract.id, source_row_id=number,
@@ -1230,9 +1376,17 @@ def test_seasonality_heatmap_colour_bands_follow_unrounded_boundaries(
     response = client.get(f"{PAGE}/extracts/{extract.id}/time-patterns")
     assert response.status_code == 200
     html = response.get_data(as_text=True)
-    for number, band in enumerate((1, 2, 3, 4, 4), 1):
+    chart = json.loads(re.search(r'id="seasonality-data">(.*?)</script>', html, re.S).group(1))
+    weeks = next(series["weeks"] for series in chart if series["year"] == 2025)
+    assert [week["gbp"] for week in weeks[:5]] == list(amounts)
+    if bands[0] is None:
+        assert all(week["ratio"] is None for week in weeks)
+    else:
+        assert [week["ratio"] for week in weeks[:5]] == list(amounts)
+    for number, band in enumerate(bands, 1):
+        classes = f"ai-heat-band ai-heat-{band}" if band is not None else ""
         assert re.search(
-            rf'<td class="ai-heat-band ai-heat-{band}"\s+title="SOI 2025 week {number}:',
+            rf'<td class="{classes}"\s+title="SOI 2025 week {number}:',
             html,
         )
 
@@ -1294,22 +1448,37 @@ def test_distribution_page_renders_read_only_saved_extract_comparisons(
     )
 
     assert response.status_code == 200
-    html = " ".join(response.get_data(as_text=True).split())
+    raw_html = response.get_data(as_text=True)
+    html = " ".join(raw_html.split())
     assert "Unusual weeks" in html
     assert 'data-fmt="uk-datetime">19/11/2026 00:00:00</time>' in html
     workspace_html = client.get(f"/ai-tools/eda/{extract.id}").get_data(as_text=True)
     assert 'data-fmt="uk-datetime">19/11/2026 00:00:00</time>' in workspace_html
-    assert "week 1 by the 1.5x IQR rule" in html
-    assert "Week 34: 1 exception" in html
+    assert "Weekly net GBP by financial week" in html
+    assert "Financial week" in html and "Net GBP" in html
+    assert "1.5× IQR range" in html
+    assert "Week 34 · 1 exception" in html
     assert "200.00" in html
     assert "Without outlier or data-quality flagged weeks" in html
-    assert "Partial weeks are excluded; missing weeks are never replaced with zero." in html
+    assert "Partial weeks are not included in the chart." in html
+    week_one_x = re.search(
+        r'href="[^"]*/weeks/1\?year=2026&amp;scope=included" '
+        r'aria-label="Investigate SOI 2026 week 1">\s*<circle cx="([^"]+)',
+        raw_html,
+    )
+    week_34_x = re.search(
+        r'href="[^"]*/weeks/34\?year=2026&amp;scope=excluded" '
+        r'aria-label="Investigate SOI 2026 week 34">\s*<circle cx="([^"]+)',
+        raw_html,
+    )
+    assert week_one_x and week_34_x
+    assert float(week_one_x.group(1)) < float(week_34_x.group(1))
     assert ForecastDataRecord.query.filter_by(extract_id=extract.id).count() == record_count
     assert f"/extracts/{extract.id}/weeks/1" in html
     assert f"/extracts/{extract.id}/weeks/34" in html
     outlier = client.get(f"{PAGE}/extracts/{extract.id}/weeks/1")
     assert outlier.status_code == 200
-    assert "Unusual weekly value, not a confirmed data error" in outlier.get_data(as_text=True)
+    assert "Unusual weekly value. Check contributors" in outlier.get_data(as_text=True)
     gap = client.get(f"{PAGE}/extracts/{extract.id}/weeks/6")
     assert gap.status_code == 200
     assert "Unavailable (not zero)" in gap.get_data(as_text=True)
@@ -1355,9 +1524,15 @@ def test_distribution_compares_years_without_mixing_week_numbers(db_session, cli
     response = client.get(path + "?year=2021")
     assert response.status_code == 200
     html = " ".join(response.get_data(as_text=True).split())
-    assert "SOI 2021 details" in html
-    assert "week 1 by the 1.5x IQR rule" in html
-    assert "Week 6: 1 exception" in html
+    selector = html.split('<nav class="d-flex flex-wrap gap-1" aria-label="Financial year">', 1)[1].split("</nav>", 1)[0]
+    assert f'href="{path}?year=2021" aria-current="true">SOI 2021</a>' in selector
+    assert f'href="{path}?year=2026">SOI 2026</a>' in selector
+    assert f'href="{path}?year=2024">SOI 2024</a>' in selector
+    assert html.index('aria-label="Year selection"') < html.index('aria-labelledby="year-overview-heading"')
+    assert "Showing <strong>SOI 2021</strong>" in html
+    assert "SOI 2021" in html
+    assert "Week 1 · 1,000.00 GBP" in html
+    assert "Week 6 · 1 exception" in html
     assert f"/extracts/{extract.id}/weeks/1?year=2021&amp;scope=included" in html
     assert f"/extracts/{extract.id}/weeks/6?year=2021&amp;scope=excluded" in html
     assert f"/extracts/{extract.id}/weekly-intake?year=2021" in html
@@ -1366,15 +1541,53 @@ def test_distribution_compares_years_without_mixing_week_numbers(db_session, cli
     assert client.get(f"{PAGE}/extracts/{extract.id}/weeks/1?year=2021&scope=included").status_code == 200
 
     current = client.get(path + "?year=2026").get_data(as_text=True)
-    assert "SOI 2026 details" in current
-    assert "No IQR outlier candidates" in current
+    assert f'href="{path}?year=2026" aria-current="true">SOI 2026</a>' in current
+    assert "Showing <strong>SOI 2026</strong>" in current
+    assert "SOI 2026" in current
+    assert "No unusual values found in the unflagged completed weeks." in current
     assert "500.00 GBP" not in current
     sparse = client.get(path + "?year=2024").get_data(as_text=True)
-    assert "Not enough unflagged completed weeks" in sparse
+    assert "At least four unflagged weeks are needed" in sparse
     assert "Insufficient data" in sparse
     assert f"/extracts/{extract.id}/weeks/53?year=2024&amp;scope=included" in sparse
     assert client.get(path + "?year=2019").status_code == 400
     assert client.get(path + "?year=invalid").status_code == 400
+
+
+def test_saved_intake_history_is_built_once_per_extract(db_session, client, planner_user, monkeypatch):
+    from app.forecasting import routes
+
+    add_source(db_session, rel_num=1, order_date=date(2025, 1, 6), void_line=False)
+    extract = save_va05_extract(planner_user.id, period=(date(2025, 1, 6), date(2025, 1, 12)))
+    calls, year_calls = [], []
+    original = routes.explore_intake_history
+    monkeypatch.setattr(routes, "explore_intake_history", lambda *a, **k: calls.append(1) or original(*a, **k))
+    original_year = routes.explore_weekly_intake
+    monkeypatch.setattr(
+        routes, "explore_weekly_intake", lambda *a, **k: year_calls.append(1) or original_year(*a, **k),
+    )
+    login(client, planner_user.email, "Planner!Pass1234")
+    base = f"{PAGE}/extracts/{extract.id}"
+    for path in ("/history", "/history", "/time-patterns", "/weekly-intake", "/weekly-intake"):
+        assert client.get(base + path).status_code == 200
+    assert len(calls) == 1
+    assert len(year_calls) == 1
+
+
+def test_weekly_intake_offers_only_years_with_complete_weeks(db_session, client, planner_user):
+    add_source(db_session, rel_num=1, order_date=date(2025, 1, 2), void_line=False)
+    add_source(db_session, rel_num=2, order_date=date(2025, 1, 7), void_line=False)
+    extract = save_va05_extract(planner_user.id, period=(date(2025, 1, 1), date(2025, 1, 19)))
+    extract.captured_at = datetime(2025, 1, 22, tzinfo=timezone.utc)
+    db_session.commit()
+    login(client, planner_user.email, "Planner!Pass1234")
+    path = f"{PAGE}/extracts/{extract.id}/weekly-intake"
+
+    html = client.get(path).get_data(as_text=True)
+    assert 'aria-current="true">SOI 2025</a>' in html
+    assert "id=\"compare-year-2024\"" not in html and ">SOI 2024</a>" not in html
+    assert client.get(path + "?year=2024").status_code == 400
+    assert client.get(path + "?compare_year=2024").status_code == 400
 
 
 def test_intake_history_reviews_fixed_period_across_years_and_keeps_gaps(
@@ -1397,19 +1610,40 @@ def test_intake_history_reviews_fixed_period_across_years_and_keeps_gaps(
     assert response.status_code == 200
     html = " ".join(response.get_data(as_text=True).split())
     assert "SOI 2024" in html and "SOI 2025" in html
-    assert "Month 12</strong>" in html
+    assert "SOI 2025 weeks</h2>" in html
+    summary = html.split('id="year-summary-heading"', 1)[1].split("</table>", 1)[0]
+    assert "Weeks with GBP" in summary and "Partial</th>" in summary
+    assert f'{path}?year=2024#year-weeks' in summary and '<th scope="row">All years</th>' in summary
+    assert 'class="ai-cov-cell ai-cov-unavailable"' in html
     assert "/weeks/53?year=2024" in html
-    assert "240.00" in html
     assert "30/12/2024 to 21/01/2025" in html
     assert "2 of 3 completed weeks with GBP</span> &middot; 1 unavailable &middot; 1 with release exceptions" in html
+    actions = html.split('id="coverage-actions"', 1)[1].split("</section>", 1)[0]
+    assert "SOI 2025 week 1</strong>" in actions and "Record as shutdown" in actions
+    assert "1 week with release exceptions" in actions
+    recorded = client.post(f"/ai-tools/business-events/save", data={
+        "name": "Shutdown SOI 2025 week 1", "event_type": "shutdown", "scope": "all",
+        "start_date": "2025-01-06", "end_date": "2025-01-12",
+        "return_extract": extract.id, "return_year": 2025,
+    })
+    assert recorded.headers["Location"].endswith(f"{path}?year=2025#coverage-actions")
+    html = " ".join(client.get(path).get_data(as_text=True).split())
+    actions = html.split('id="coverage-actions"', 1)[1].split("</section>", 1)[0]
+    assert "Record as shutdown" not in actions
+    assert 'class="ai-cov-cell ai-cov-shutdown"' in html and "Shutdown: Shutdown SOI 2025 week 1" in html
+    assert "1 recorded shutdown &middot; 0 unavailable" in html
     assert "20/01/2025 to 26/01/2025" in html
     assert "23/12/2024" not in html and "27/01/2025" not in html
     assert "candidate training period" not in html
+    earlier = " ".join(client.get(path + "?year=2024").get_data(as_text=True).split())
+    assert "SOI 2024 weeks</h2>" in earlier and "Month 12 <span" in earlier
+    assert "240.00" in html + earlier
+    assert client.get(path + "?year=2019").status_code == 400
     base = f"{PAGE}/extracts/{extract.id}"
     week = client.get(f"{base}/weeks/53?year=2024").get_data(as_text=True)
     assert "SOI 2024 week 53" in week and "Order 12 / line 1 / release 2" in week
     partial = client.get(f"{base}/weeks/3?year=2025").get_data(as_text=True)
-    assert "Partial week:" in partial and "Order 12 / line 1 / release 5" in partial
+    assert "Partial week." in partial and "Order 12 / line 1 / release 5" in partial
     assert client.get(f"{base}/weeks/52?year=2024").status_code == 404
 
 
@@ -1514,10 +1748,10 @@ def test_week_investigation_traces_saved_releases_and_preserves_flags_after_revi
     review_html = release_review.get_data(as_text=True)
     assert "Back to week 1 investigation" in review_html
     assert 'name="week" value="1"' in review_html
-    assert '<th scope="col">Void</th>' in review_html
+    assert '<strong>Void:</strong> <span data-field="void_line">' in review_html
     assert "<strong>Received:</strong> 02/01/2026" in review_html
     assert '<td data-field="order_date">05/01/2026</td>' in review_html
-    assert '<td data-field="req_date">01/02/2026</td>' in review_html
+    assert '<span data-field="req_date">01/02/2026</span>' in review_html
     assert record.data["order_date"] == "2026-01-05"
     review_response = client.post(f"{PAGE}/records/{record.id}/review", data={
         "status": "accepted", "rationale": "Reviewed both observations; reconciliation still required.",
@@ -1631,8 +1865,9 @@ def test_weekly_intake_page_reads_saved_capture_and_handles_legacy_extract(
     html = response.get_data(as_text=True)
     assert "SOI 2026" in html
     assert "21/12/2026 to 27/12/2026" in html
-    assert "Outlined bars: partial or flagged" in html
-    assert "120.00 GBP" in html
+    assert "Pale bars are partial or flagged weeks" in html
+    week = next(week for week in intake_chart(html)["years"]["2026"] if week["gbp"] is not None)
+    assert week["gbp"] == 120.0 and week["partial"] and week["investigate"]
     assert "999.00" not in html
     assert "Partial week" in html and "Possible shutdown" in html
     assert "No usable completed weeks" in html
@@ -1643,7 +1878,7 @@ def test_weekly_intake_page_reads_saved_capture_and_handles_legacy_extract(
     unavailable = client.get(f"{PAGE}/extracts/{legacy.id}/weekly-intake")
     assert unavailable.status_code == 200
     assert "including the void flag" in unavailable.get_data(as_text=True)
-    assert "120.00 GBP" not in unavailable.get_data(as_text=True)
+    assert "weekly-intake-data" not in unavailable.get_data(as_text=True)
     assert client.get(f"{PAGE}/extracts/{legacy.id}/weeks/1").status_code == 400
 
 
@@ -1677,46 +1912,41 @@ def test_weekly_intake_year_selection_and_overlay_use_saved_history(
     path = f"{PAGE}/extracts/{extract.id}/weekly-intake"
 
     default = client.get(path).get_data(as_text=True)
-    assert '<option value="2026" selected>' in default
-    assert "400.00 GBP" in default
+    assert 'aria-current="true">SOI 2026</a>' in default
+    assert 'id="yearly-heading"' in default and 'href="#yearly-heading"' in default
+    assert set(intake_chart(default)["years"]) == {"2026"}
+    assert intake_chart(default)["years"]["2026"][0]["gbp"] == 400.0
     selected = client.get(path + "?year=2025").get_data(as_text=True)
-    assert '<option value="2025" selected>' in selected
-    assert "100.00 GBP" in selected and "300.00 GBP" in selected
-    assert "400.00 GBP" not in selected
-    assert "SOI 2025 included releases in completed weeks only" in selected
+    assert 'aria-current="true">SOI 2025</a>' in selected
+    weeks = intake_chart(selected)["years"]["2025"]
+    assert set(intake_chart(selected)["years"]) == {"2025"}
+    assert [weeks[0]["gbp"], weeks[2]["gbp"], weeks[2]["flagged"]] == [100.0, 300.0, True]
+    assert "Product and customer mix — SOI 2025" in selected
     assert "100.0%" in selected
     assert f"/extracts/{extract.id}/weeks/1?year=2025" in selected
-    assert f"{path}?year=2025#mix-heading" in selected
+    assert f"{PAGE}/extracts/{extract.id}/distribution?year=2025" in selected
+    assert 'href="#mix-heading"' in selected and 'href="#values-heading"' in selected
     overlay = client.get(path + "?year=2025&compare=all").get_data(as_text=True)
-    assert "SOI 2024 week 53: 530.00 GBP" in overlay
-    assert "SOI 2025 week 1: 100.00 GBP" in overlay
-    assert "SOI 2025 week 3: 300.00 GBP; quality flagged" in overlay
-    assert "SOI 2026 week 1: 400.00 GBP" in overlay
-    assert "SOI 2026 week 2: -50.00 GBP" in overlay
-    assert "SOI 2026 week 3: 900.00 GBP" not in overlay
-    assert overlay.count('<line x1="70"') == 1
-    assert "-50</text>" in overlay
-    assert "table and mix below remain for SOI 2025" in overlay
+    chart = intake_chart(overlay)
+    assert chart["selected"] == 2025 and set(chart["years"]) == {"2024", "2025", "2026"}
+    assert chart["years"]["2024"][-1]["gbp"] == 530.0
+    assert [week["gbp"] for week in chart["years"]["2026"][:2]] == [400.0, -50.0]
+    assert chart["years"]["2026"][2]["partial"]
+    assert "compared with SOI 2026, SOI 2024." in overlay
+    assert re.search(r'aria-pressed="true"\s+id="compare-year-2024"', overlay)
     pair = client.get(
         path + "?year=2025&compare_year=2025&compare_year=2026",
     ).get_data(as_text=True)
-    chart = pair.split('id="overlay-title"', 1)[1].split("</svg>", 1)[0]
-    assert "SOI 2025 week 1: 100.00 GBP" in chart
-    assert "SOI 2026 week 1: 400.00 GBP" in chart
-    assert "SOI 2024 week 53" not in chart
-    assert '<option value="2025" selected>' in pair
-    assert 'id="compare-year-2025" checked' in pair
-    assert 'id="compare-year-2026" checked' in pair
-    assert 'id="compare-year-2024" checked' not in pair
-    assert f"{path}?year=2025&amp;compare_year=2026&amp;compare_year=2025#mix-heading" in pair
-    previous_pair = client.get(
-        path + "?year=2025&compare_year=2024&compare_year=2025",
-    ).get_data(as_text=True)
-    previous_chart = previous_pair.split('id="overlay-title"', 1)[1].split("</svg>", 1)[0]
-    assert "SOI 2024 week 53: 530.00 GBP" in previous_chart
-    assert "SOI 2025 week 1: 100.00 GBP" in previous_chart
-    assert "SOI 2026 week 1" not in previous_chart
-    assert 'stroke="var(--ai-year-2)"' in chart and 'stroke="var(--ai-year-2)"' in previous_chart
+    assert set(intake_chart(pair)["years"]) == {"2025", "2026"}
+    assert 'aria-current="true">SOI 2025</a>' in pair
+    assert re.search(r'aria-pressed="true"\s+id="compare-year-2026"', pair)
+    assert re.search(r'aria-pressed="false"\s+id="compare-year-2024"', pair)
+    assert 'id="compare-year-2025"' not in pair
+    assert "--ai-year-3" in pair and intake_chart(pair)["styles"]["2024"] == 2
+    assert f'href="{path}?year=2025&amp;compare_year=2026" aria-current="page"' in pair
+    assert f'href="{path}?year=2025&amp;compare_year=2026&amp;compare_year=2024"' in pair
+    assert f'href="{path}?year=2026&amp;compare_year=2025' not in pair
+    assert f'href="{path}?year=2024&amp;compare_year=2026"' in pair
     assert client.get(path + "?year=2025&compare_year=2023").status_code == 400
     assert client.get(path + "?year=2025&compare_year=invalid").status_code == 400
     assert client.get(path + "?year=2023").status_code == 400
@@ -1754,11 +1984,12 @@ def test_weekly_intake_mix_uses_capture_metadata_and_excludes_partial_week(
     assert current.reference in hub and "5 of 5 dimensions captured" in hub
     assert f'{PAGE}/extracts/{current.id}/history' in hub
     assert f'{PAGE}/extracts/{current.id}/weekly-intake"' in hub
-    assert f'{PAGE}/extracts/{current.id}/weekly-intake#mix-heading' in hub
+    assert f'{PAGE}/extracts/{current.id}/customer-changes' in hub
+    assert f'{PAGE}/extracts/{current.id}/features' in hub
     plan = client.get(
         f"/ai-tools/workflow/feature-decisions?extract_id={current.id}", follow_redirects=True,
     ).get_data(as_text=True)
-    assert "Validate availability at each forecast cutoff" in plan
+    assert 'aria-current="page">Feature decisions</a>' in plan
     assert f'href="/ai-tools/eda/{current.id}"' in plan
     latest = client.get("/ai-tools/eda").get_data(as_text=True)
     assert legacy.reference in latest and "2 of 5 dimensions captured" in latest
@@ -1770,9 +2001,16 @@ def test_weekly_intake_mix_uses_capture_metadata_and_excludes_partial_week(
 
     html = mix_html(current.id)
     assert "Product and customer mix" in html
-    assert html.count(">1</td>") == 4
-    assert html.count("1 of 1") == 4
-    assert "50.0%" in html and "1 release<br>" in html and "120.00 GBP" in html
+    summary = "".join(
+        row for row in re.findall(r'<tr>\s*<th scope="row">.*?</tr>', html, re.S)
+        if "ai-mix-toggle" in row or 'colspan="5"' in row
+    )
+    assert summary.count(">1</td>") == 4
+    assert summary.count("1 of 1") == 4
+    assert "50.0%" in summary and "1 release<br>" in summary and "120.00 GBP" in summary
+    sizes = html.split('id="mix-breakdown-2"', 1)[1].split("</table>", 1)[0]
+    assert '<th scope="row">Sofa · Large</th>' in sizes
+    assert "240.00" in sizes and "100.0%" in sizes and "1 of 1" in sizes
     assert "Not captured" not in html
     old_html = mix_html(legacy.id)
     assert old_html.count("Not captured") == 3
@@ -1805,11 +2043,13 @@ def test_customer_mix_preserves_ids_and_labels_for_old_and_new_captures(
 
     old_html = page(old)
     new_html = page(new)
-    assert "Order value and activity" in new_html
-    assert "Average net GBP per included order" in new_html
-    assert "Customer concentration over time" in new_html
-    assert "top five share 83.3 percent" in new_html
-    assert "current labels from local operational orders" in old_html
+    assert 'id="intake-trend-chart"' in new_html and 'id="measure-average"' in new_html
+    assert "Product and customer mix — SOI 2026" in new_html and 'id="concentration-heading"' not in new_html
+    customer = new_html.split('data-bs-target="#mix-breakdown-5"', 1)[1].split('<tr class="collapse ai-mix-detail" id="mix-breakdown-5">', 1)[1]
+    assert 'id="intake-concentration-chart"' in customer
+    assert "Shared name</td><th scope=\"row\">C1</th>" in customer
+    assert round(intake_chart(new_html)["concentration"][0]["share"], 1) == 83.3
+    assert "Names are current labels from local orders" in old_html
     assert "Current name" in old_html and "Shared name" in old_html
     assert "Names are from this saved extract" in new_html
     assert "Current name" not in new_html
@@ -1861,12 +2101,13 @@ def test_activity_and_concentration_page_exposes_credit_and_zero_edge_cases(
     response = client.get(f"{PAGE}/extracts/{extract.id}/weekly-intake?year=2026")
     assert response.status_code == 200
     html = response.get_data(as_text=True)
-    activity = html.split('id="activity-heading"', 1)[1].split("</section>", 1)[0]
-    concentration = html.split('id="concentration-heading"', 1)[1].split("</section>", 1)[0]
-    assert "11.00" in activity and "Unavailable" in activity
-    assert "900.00" not in activity
+    values = html.split('id="values-heading"', 1)[1].split("</section>", 1)[0]
+    concentration = html.split('id="intake-concentration-chart"', 1)[1].split("</details>", 1)[0]
+    assert "11.00" in values and "Unavailable" in values
+    chart = intake_chart(html)
+    assert chart["years"]["2026"][2]["partial"] and chart["years"]["2026"][2]["gbp"] == 900.0
     assert "206.1%" in concentration and "Unavailable" in concentration
-    assert "top five share 206.1 percent" not in concentration
+    assert chart["concentration"][0]["share"] is None
     assert ForecastFeatureDecision.query.filter_by(extract_id=extract.id).count() == 0
 
 
@@ -1963,13 +2204,13 @@ def test_saved_rows_show_captured_customer_and_product_details_without_live_back
         assert value in html
     assert "LIVE-CHANGED" not in html
     old_html = client.get(f"{PAGE}/extracts/{legacy.id}?scope=all").get_data(as_text=True)
-    assert '<td data-field="customer_id">Not captured</td>' in old_html
+    assert '<span data-field="customer_id">Not captured</span>' in old_html
     assert "LIVE-CHANGED" not in old_html
     source.customer_id = None
     db_session.commit()
     missing = save_va05_extract(planner_user.id)
     missing_html = client.get(f"{PAGE}/extracts/{missing.id}?scope=all").get_data(as_text=True)
-    assert '<td data-field="customer_id">Missing</td>' in missing_html
+    assert '<span data-field="customer_id">Missing</span>' in missing_html
 
 
 def test_expanded_review_shows_all_findings_and_context(
@@ -2112,9 +2353,8 @@ def test_main_row_grain_and_conflicts_are_checked_without_summing(
         assert set(row.findings) == {
             "conflicting_qty",
             "conflicting_value",
-            "conflicting_received",
         }
-    assert set(rows[3].findings) == {"missing_main", "conflicting_received"}
+    assert set(rows[3].findings) == {"missing_main"}
     assert "nonpositive_qty" not in extract.summary["counts"]
     assert SalesOrder.query.count() == 4
 
@@ -2192,9 +2432,9 @@ def test_release_assemblies_are_visible_without_entering_review_queue(
     assert response.status_code == 200
     assert "4 matching saved records" in html
     for assembly in (0, 4, 5, 6):
-        assert f'<td data-field="assembly_seq">{assembly}</td>' in html
+        assert f'<span data-field="assembly_seq">{assembly}</span>' in html
     for model in ("SOFA", "SUB-6"):
-        assert f'<td data-field="model">{model}</td>' in html
+        assert f'<span data-field="model">{model}</span>' in html
     assert "OTHER-" not in html
     assert "Save review evidence" not in html
 
@@ -2270,11 +2510,9 @@ def test_row_exceptions_preserve_missing_and_nonpositive_values(
     )
     extract = save_va05_extract(planner_user.id)
     assert extract.summary["counts"] == {
-        "missing_received": 1,
         "missing_ship_by": 1,
         "nonpositive_qty": 1,
         "missing_value": 1,
-        "missing_uom": 1,
         "ship_by_before_order": 1,
         "missing_qty": 1,
         "nonpositive_value": 1,
@@ -2320,7 +2558,8 @@ def test_capture_preserves_every_row_across_write_batches(
     records = ForecastDataRecord.query.filter_by(extract_id=extract.id).all()
     assert len(records) == 503
     assert {row.data["order_num"] for row in records} == set(range(1, 504))
-    assert extract.summary["counts"]["missing_received"] == 503
+    assert extract.summary["counts"]["missing_ship_by"] == 503
+    assert "missing_received" not in extract.summary["counts"]
 
 
 def test_review_history_appends_and_never_changes_findings(
@@ -2459,7 +2698,7 @@ def test_saved_model_shows_current_classification_without_changing_findings(
         f"{PAGE}/extracts/{extract.id}",
     ).get_data(as_text=True)
     for model in (" SOFA ", "SCATTER", "sofa", "Missing"):
-        assert f'<td data-field="model">{model}</td>' in html
+        assert f'<span data-field="model">{model}</span>' in html
     assert "<strong>Current model category:</strong> Sofas" in html
     assert html.count("<strong>Current model category:</strong> Scatters") == 2
     assert "<strong>Current model category:</strong> Unclassified" in html
@@ -2498,7 +2737,7 @@ def test_old_extract_does_not_backfill_model_from_live_order(
     html = client.get(
         f"{PAGE}/extracts/{extract.id}",
     ).get_data(as_text=True)
-    assert '<td data-field="model">Not captured</td>' in html
+    assert '<span data-field="model">Not captured</span>' in html
     assert "LATER" not in html
     db_session.expire_all()
     assert "model" not in db_session.get(ForecastDataRecord, record.id).data
@@ -2537,6 +2776,7 @@ def test_browser_capture_review_and_read_only_permissions(
             "status": "source_correction",
             "rationale": "Check the BAQ expression.",
             "capture_identity": extract.capture_identity,
+            "scope": "all",
         },
         follow_redirects=True,
     )
@@ -2555,7 +2795,7 @@ def test_browser_capture_review_and_read_only_permissions(
     login(client, viewer_user.email, "Viewer!Pass1234")
     assert client.get(PAGE).status_code == 200
     html = client.get(
-        f"{PAGE}/extracts/{extract.id}",
+        f"{PAGE}/extracts/{extract.id}?scope=all",
     ).get_data(as_text=True)
     assert "Check the BAQ expression." in html
     assert "textarea" not in html
@@ -2650,8 +2890,10 @@ def test_nonpositive_gbp_groups_reconcile_and_show_saved_release_evidence(
     assert "Order 12 / line 1 / release 1" not in html
     collapsed = html.split(f'id="record-{conflict.id}" data-review-row>', 1)[1].split("</tr>", 1)[0]
     assert '<td data-field="order_date">02/01/2026</td>' in collapsed
-    assert '<td data-field="req_date">01/02/2026</td>' in collapsed
-    assert '<td data-field="void_line">Yes</td>' in collapsed
+    assert '<span data-field="req_date">01/02/2026</span>' in html
+    assert '<span data-field="void_line">Yes</span>' in html
+    assert 'data-field="req_date"' not in collapsed
+    assert 'data-field="void_line"' not in collapsed
     assert '<td data-field="release_price_gbp">0' in collapsed
     assert f"release={conflict.id}&amp;scope=unreviewed#release-evidence" in html
     assert client.get(f"{review_url}?finding=nonpositive_value&gbp_group=unknown").status_code == 400
@@ -2793,7 +3035,7 @@ def test_ai_tools_workflow_header_tracks_stage_and_preserves_extract(
         (PAGE, "1. Data &amp; checks", False),
         ("/ai-tools/models", "Product categories", False),
         (saved, "1. Data &amp; checks", True),
-        (saved + "/history", "1. Data &amp; checks", True),
+        (saved + "/history", "2. Explore intake", True),
         (eda, "2. Explore intake", True),
         (saved + "/weekly-intake", "2. Explore intake", True),
         (saved + "/distribution", "2. Explore intake", True),
@@ -2943,7 +3185,7 @@ def test_batch_review_updates_distinct_rows_and_returns_latest_counts(
     assert client.post(f"{url}/reviews", json=payload).status_code == 403
     client.get("/auth/logout")
     login(client, planner_user.email, "Planner!Pass1234")
-    html = client.get(url).get_data(as_text=True)
+    html = client.get(url + "?scope=all").get_data(as_text=True)
     assert f'data-save-url="{url}/reviews"' in html
     assert f'<tbody id="record-{records[0].id}" data-review-row>' in html
 
@@ -2990,7 +3232,9 @@ def test_remembered_reviews_require_confirmation_and_keep_provenance(
     new_rows = ForecastDataRecord.query.filter_by(extract_id=newer.id).order_by(ForecastDataRecord.id).all()
     url = f"{PAGE}/extracts/{newer.id}"
     html = client.get(url).get_data(as_text=True)
-    assert "Previously reviewed: 2 suggestion(s)" in html
+    assert "2 rows have previous decisions." in html
+    assert "Use previous decision" in html
+    assert 'id="confirm-reuse"' not in html
     assert "Checked original." in html
     assert f"{PAGE}/records/{old_rows[0].id}/evidence" in html
     assert f"release={old_rows[0].id}" in client.get(f"{PAGE}/records/{old_rows[0].id}/evidence").location
@@ -3014,7 +3258,7 @@ def test_remembered_reviews_require_confirmation_and_keep_provenance(
     assert "suggestion or review has changed" in response.get_data(as_text=True)
     assert ForecastDataDecision.query.count() == 4
     later = save_va05_extract(planner_user.id)
-    assert "Previously reviewed: 2 suggestion(s)" in client.get(f"{PAGE}/extracts/{later.id}").get_data(as_text=True)
+    assert "2 rows have previous decisions." in client.get(f"{PAGE}/extracts/{later.id}").get_data(as_text=True)
 
 
 def test_suggestions_reject_changed_orders_and_stale_or_withdrawn_reviews(
@@ -3182,7 +3426,7 @@ def test_finding_filter_combines_with_scope_and_preserves_review(
     assert "Order 3 / line 1" in html
     assert 'name="finding" value="missing_qty"' in html
     summary = html.split('id="finding-summary">', 1)[1].split("</details>", 1)[0]
-    assert "Findings by type" in summary
+    assert "Finding totals" in summary
     assert "Missing main-row release quantity" in summary
     assert "Missing main-row GBP release value" in summary
     assert '<table class="table table-sm ai-findings-table ai-findings-with-planned mb-0">' in summary
@@ -3193,7 +3437,8 @@ def test_finding_filter_combines_with_scope_and_preserves_review(
     assert 'class="ai-finding-state ai-finding-current" data-finding-progress="missing_qty" data-total="2"' in summary
     assert f'data-unreviewed href="{path}?scope=unreviewed&amp;finding=missing_qty#saved-records"' in summary
     assert '<span data-no-unreviewed hidden>0</span>' in summary
-    assert "A saved outcome counts as reviewed, not resolved." in summary
+    assert "Rows can have more than one finding." in summary
+    assert 'id="review-filters-heading">1. Filters</h2>' in html
     finding_row = summary.split('data-finding-progress="missing_qty"', 1)[1].split("</tr>", 1)[0]
     assert 'data-finding-state data-state="attention"' in finding_row
     assert 'data-finding-status>Some rows not reviewed.' in finding_row
@@ -3425,7 +3670,7 @@ def test_larger_page_can_confirm_all_suggested_reviews(db_session, client, plann
     ).all()
     path = f"{PAGE}/extracts/{newer.id}"
     html = client.get(path, query_string={"scope": "unreviewed", "per_page": 50}).get_data(as_text=True)
-    assert "Previously reviewed: 26 suggestion(s)" in html
+    assert "26 rows have previous decisions." in html
     response = client.post(path + "/confirm-suggestions", data={
         "capture_identity": newer.capture_identity, "confirm": "yes", "per_page": 50,
         "suggestion": [f"{row.id}:{decision.id}" for row, decision in zip(new_rows, decisions)],
@@ -3504,7 +3749,7 @@ def test_review_next_workflow_keeps_the_selected_extract(db_session, client, pla
     html = client.get(f"{PAGE}/extracts/{extract.id}?scope=unreviewed").get_data(as_text=True)
     section = html.split('id="next-workflow"', 1)[1]
     assert f'href="/ai-tools/eda/{extract.id}"' in section
-    assert "Planned adjustments only apply to a separately created adjusted extract." in section
+    assert "Continue to intake analysis" in section
 
 
 def test_extract_notes_are_append_only_and_protect_evidence(
@@ -3536,7 +3781,7 @@ def test_extract_notes_are_append_only_and_protect_evidence(
     assert "First observation &lt;detail&gt;" in html
     assert '<h2 id="extract-notes" class="h5">Business notes</h2>' in html
     assert html.index("Follow-up") < html.index("First observation")
-    assert html.index('id="review-progress"') < html.index("Provenance and content hash") < html.index('id="extract-notes"')
+    assert html.index('id="review-progress"') < html.index("Technical capture details") < html.index('id="extract-notes"')
     assert planner_user.username in html
     assert "Delete entire saved extract" not in html
     first = ForecastDataNote.query.order_by(ForecastDataNote.id).first()
@@ -3597,7 +3842,8 @@ def test_feature_decisions_preserve_history_and_protect_extract(
     first = ForecastFeatureDecision.query.one()
     assert first.feature == "Weekly GBP" and first.author_id == planner_user.id
     assert "Time patterns &lt;lag 1&gt;" in html
-    assert "not data approval or model configuration" in html
+    assert "Record each candidate input with its evidence" in html
+    assert "not data approval or model configuration" not in html
     assert "Weekly GBP" not in client.get(f"{PAGE}/extracts/{other.id}/features").get_data(as_text=True)
     assert AuditLog.query.filter_by(action="forecast_feature_decision_saved").count() == 1
     assert "Delete entire saved extract" not in client.get(path).get_data(as_text=True)
@@ -3802,9 +4048,135 @@ def test_saved_extract_pagination_keeps_unflagged_rows(
     delete_url = f'action="{PAGE}/extracts/{extract.id}/delete"'
     assert response.get_data(as_text=True).count(delete_url) == 1
     html = client.get(f"{PAGE}/extracts/{extract.id}").get_data(as_text=True)
-    assert "No saved rows match this filter" in html
+    assert "No records match these filters" in html
     assert html.count(delete_url) == 1
     assert extract.row_count == 27
+
+
+def test_retired_checks_are_not_generated_in_captures_or_adjusted_extracts(
+    db_session, planner_user,
+):
+    add_source(db_session, order_received_date=None, ium=None)
+    add_source(db_session, rel_num=2, order_received_date=date(2026, 1, 3))
+    add_source(db_session, rel_num=3, order_received_date=date(2026, 1, 4))
+    source = save_va05_extract(planner_user.id)
+    rows = ForecastDataRecord.query.filter_by(extract_id=source.id).order_by(ForecastDataRecord.id).all()
+    assert source.summary["flagged_rows"] == 0
+    assert all(not row.findings for row in rows)
+    assert rows[0].data["ium"] is None
+    assert [row.data["order_received_date"] for row in rows] == [None, "2026-01-03", "2026-01-04"]
+    original_hash = source.content_hash
+    adjustment = save_adjustment(
+        rows[0].id, "correct", {"release_qty": "4"}, "Checked release quantity.",
+        planner_user.id, source.capture_identity, 0,
+    )
+    derived = create_adjusted_extract(source.id, source.capture_identity, adjustment.id, planner_user.id)
+    assert derived.rules_version == source.rules_version == "va05-local-v6"
+    assert derived.summary["flagged_rows"] == 0
+    assert not {"missing_received", "conflicting_received", "missing_uom"} & derived.summary["rules"].keys()
+    assert source.content_hash == original_hash
+
+
+def test_old_review_ignores_retired_findings_without_rewriting_evidence(
+    db_session, client, planner_user,
+):
+    for number in range(1, 4):
+        add_source(db_session, order_num=number, release_qty=None)
+    extract = save_va05_extract(planner_user.id)
+    rows = ForecastDataRecord.query.filter_by(extract_id=extract.id).order_by(ForecastDataRecord.id).all()
+    retired = {
+        "missing_received": "Missing order-received date",
+        "conflicting_received": "Order has conflicting non-null received dates",
+        "missing_uom": "Missing UOM",
+    }
+    extract.rules_version = "va05-local-v5"
+    extract.summary = {
+        **extract.summary, "rules": {**extract.summary["rules"], **retired},
+        "counts": {"missing_qty": 2, **dict.fromkeys(retired, 3)}, "flagged_rows": 3,
+    }
+    rows[0].findings = list(retired)
+    for row in rows[1:]:
+        row.findings = ["missing_qty", *retired]
+    for row in rows[:2]:
+        db_session.add(ForecastDataDecision(
+            record_id=row.id, status="source_correction", rationale="Historical evidence.",
+            reviewed_by_id=planner_user.id,
+        ))
+    db_session.commit()
+    before = json.dumps([extract.summary, extract.content_hash, [row.findings for row in rows]], sort_keys=True)
+    login(client, planner_user.email, "Planner!Pass1234")
+    path = f"{PAGE}/extracts/{extract.id}"
+    page = client.get(path).get_data(as_text=True)
+    assert "1 matching saved records" in page
+    assert f'data-flagged="2">1</strong>' in page
+    assert 'data-review-count="source_correction">1</strong>' in page
+    assert f'id="record-{rows[2].id}" data-review-row' in page
+    for label in retired.values():
+        assert label not in page
+    all_rows = client.get(path + "?scope=all").get_data(as_text=True)
+    assert "Historical evidence." in all_rows
+    assert f'data-record-id="{rows[0].id}"' not in all_rows
+    assert "Delete entire saved extract" not in all_rows
+    for rule in retired:
+        assert client.get(path, query_string={"finding": rule}).status_code == 400
+        assert client.get(path + "/review-worklist/unreviewed.csv", query_string={"finding": rule}).status_code == 400
+        assert client.post(path + "/finding-reviews", data={"finding": rule}).status_code == 400
+    response = client.get(path + "/source-corrections.csv")
+    assert response.status_code == 200
+    exported = list(csv.DictReader(StringIO(response.get_data(as_text=True))))
+    assert [row["Order"] for row in exported] == ["2"]
+    assert exported[0]["Findings"] == extract.summary["rules"]["missing_qty"]
+    with pytest.raises(ValidationError, match="no findings"):
+        save_data_decision(rows[0].id, "accepted", "New evidence.", planner_user.id)
+    assert client.post(path + "/reviews", json={
+        "capture_identity": extract.capture_identity,
+        "reviews": [{"record_id": rows[0].id, "status": "accepted", "rationale": "New evidence."}],
+    }).status_code == 400
+    assert ForecastDataDecision.query.count() == 2
+    db_session.expire_all()
+    assert json.dumps([extract.summary, extract.content_hash, [row.findings for row in rows]], sort_keys=True) == before
+
+
+def test_direct_previous_decision_saves_one_row_and_preserves_filters(
+    db_session, client, planner_user,
+):
+    add_source(db_session, release_qty=None)
+    original = save_va05_extract(planner_user.id)
+    original_row = ForecastDataRecord.query.filter_by(extract_id=original.id).one()
+    earlier = save_data_decision(
+        original_row.id, "accepted", "Checked original quantity.", planner_user.id, remember=True,
+    )
+    newer = save_va05_extract(planner_user.id)
+    row = ForecastDataRecord.query.filter_by(extract_id=newer.id).one()
+    login(client, planner_user.email, "Planner!Pass1234")
+    path = f"{PAGE}/extracts/{newer.id}"
+    page = client.get(path + "?finding=missing_qty").get_data(as_text=True)
+    assert 'data-reuse-review' in page
+    assert f'name="suggestion" value="{row.id}:{earlier.id}"' in page
+    assert "Use previous decision" in page
+    assert ForecastDataDecision.query.count() == 1
+    payload = {
+        "capture_identity": newer.capture_identity, "confirm": "yes",
+        "suggestion": f"{row.id}:{earlier.id}", "scope": "all", "finding": "missing_qty",
+        "page": 1, "per_page": 50, "release": row.id, "week": 1,
+    }
+    assert client.post(path + "/confirm-suggestions", data={
+        **payload, "finding": "missing_received",
+    }).status_code == 400
+    assert ForecastDataDecision.query.count() == 1
+    response = client.post(path + "/confirm-suggestions", data=payload)
+    assert response.status_code == 302
+    query = parse_qs(urlsplit(response.location).query)
+    assert query["scope"] == ["all"]
+    assert query["finding"] == ["missing_qty"]
+    assert query["per_page"] == ["50"]
+    assert query["release"] == [str(row.id)]
+    assert query["week"] == ["1"]
+    saved = ForecastDataDecision.query.filter_by(record_id=row.id).one()
+    assert (saved.status, saved.rationale, saved.reused_from_id) == (
+        "accepted", "Checked original quantity.", earlier.id,
+    )
+    assert "Applied 1 previous decision(s)." in client.get(response.location).get_data(as_text=True)
 
 
 def test_data_review_migration_round_trip():

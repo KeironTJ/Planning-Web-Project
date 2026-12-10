@@ -1,82 +1,219 @@
 {% extends "forecasting/_base.html" %}
+{% macro count(weeks, state) -%}
+{%- set ns = namespace(n=0) -%}
+{%- for week in weeks if states[week.start] == state %}{% set ns.n = ns.n + 1 %}{% endfor -%}
+{{ ns.n }}
+{%- endmacro %}
 {% macro coverage(weeks) %}
   {% set complete = weeks | rejectattr('partial') | list %}
   {% set observed = complete | rejectattr('net_gbp', 'none') | list %}
-  {% set flagged = complete | selectattr('exceptions') | list %}
+  {% set shutdown = count(weeks, 'shutdown') | int %}
   <span>{{ observed | length }} of {{ complete | length }} completed weeks with GBP</span>
-  &middot; {{ (complete | length) - (observed | length) }} unavailable
-  &middot; {{ flagged | length }} with release exceptions
+  {% if shutdown %}&middot; {{ shutdown }} recorded shutdown{% endif %}
+  &middot; {{ (complete | length) - (observed | length) - shutdown }} unavailable
+  &middot; {{ complete | selectattr('exceptions') | list | length }} with release exceptions
   {% set partial = weeks | selectattr('partial') | list | length %}
   {% if partial %}&middot; {{ partial }} partial excluded{% endif %}
-{% endmacro %}
+{%- endmacro %}
+{% macro summary_cells(weeks) %}
+  {% set complete = weeks | rejectattr('partial') | list %}
+  {% set observed = complete | rejectattr('net_gbp', 'none') | list %}
+  {% set shutdown = count(weeks, 'shutdown') | int %}
+  <td class="text-end">{{ observed | length }} of {{ complete | length }}</td>
+  <td class="text-end">{{ shutdown }}</td>
+  <td class="text-end">{{ (complete | length) - (observed | length) - shutdown }}</td>
+  <td class="text-end">{{ complete | selectattr('exceptions') | list | length }}</td>
+  <td class="text-end">{{ weeks | selectattr('partial') | list | length }}</td>
+  <td class="text-end">{{ '{:,.2f}'.format(observed | sum(attribute='net_gbp')) }}</td>
+{%- endmacro %}
 {% block title %}{{ title }}{% endblock %}
 {% block tool_page_header %}
-<div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom pb-2 mb-3">
-  <h1 class="h3 mb-0">{{ title }}</h1>
-  <a class="btn btn-sm btn-primary" href="{{ url_for('forecasting.eda', extract_id=extract.id) }}">Next: explore intake</a>
-</div>
+<header class="ai-page-header">
+  <h1 class="h3 mb-1">{{ title }}</h1>
+  <p class="text-muted mb-0">Compare years in the summary and grid, then select a year to see its weeks. Select a week to investigate it.</p>
+</header>
 {% endblock %}
 {% block content %}
 <div class="container-fluid pb-4">
-  {% include "forecasting/_analysis_nav.html" %}
   {% if unassigned_dates or future_dates %}
   <p class="text-muted">{{ unassigned_dates }} releases could not be assigned because their order date was missing or conflicting; {{ future_dates }} were dated after capture.</p>
   {% endif %}
-  <div class="card mb-3"><div class="card-body">{{ coverage(weeks) }}.</div></div>
-
-  <h2 class="h5">Coverage by period</h2>
-  <p class="small text-muted">Open a year and month to inspect weeks. Gaps mean no usable data, not zero.</p>
-  {% for year, months in years | dictsort(reverse=true) %}
-  {% set weeks = months.values() | sum(start=[]) %}
-  <details class="card mb-2"{% if loop.first %} open{% endif %}>
-    <summary class="card-header">
-      <strong>SOI {{ year }}</strong>
-      &middot; {{ coverage(weeks) }}
-    </summary>
+  {% if not years %}
+  <p>No saved releases have a usable order date on or before capture.</p>
+  {% else %}
+  <section class="card mb-3" aria-labelledby="coverage-actions">
     <div class="card-body">
-      {% for month, month_weeks in months.items() %}
-      <details class="border rounded p-2 mb-2">
-        <summary><strong>Month {{ month }}</strong> &middot; {{ coverage(month_weeks) }}</summary>
-        <div class="table-responsive mt-2">
-          <table class="table table-sm align-middle mb-0">
-            <thead><tr>
-              <th scope="col">Week</th><th scope="col">Dates</th><th scope="col">Coverage</th>
-              <th scope="col" class="text-end">Net GBP</th><th scope="col" class="text-end">Included releases</th>
-              <th scope="col" class="text-end">Exception releases</th>
-            </tr></thead>
-            <tbody>
-              {% for week in month_weeks %}
-              <tr>
-                <th scope="row">{% if week.releases %}<a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=year) }}">{{ week.number }}</a>{% else %}{{ week.number }}{% endif %}</th>
-                <td>{{ week.start | uk_date }} to {{ week.end | uk_date }}</td>
-                <td>
-                  {% if week.partial %}Partial{% elif week.net_gbp is none %}Unavailable{% else %}Observed{% endif %}
-                  {% if week.exceptions %}&middot; flagged{% endif %}
-                  {% if week.possible_shutdown %}&middot; possible shutdown{% endif %}
-                </td>
-                <td class="text-end">{% if week.net_gbp is not none %}{{ '{:,.2f}'.format(week.net_gbp) }}{% else %}&mdash;{% endif %}</td>
-                <td class="text-end">{{ week.included }}</td>
-                <td class="text-end">{{ week.exceptions }}</td>
-              </tr>
+      <h2 class="h5" id="coverage-actions">To do</h2>
+      {% if not gaps and not flagged %}
+      <p class="mb-0">Nothing to do. Every week has GBP or is a recorded shutdown.</p>
+      {% else %}
+      {% if gaps %}
+      <p class="small text-muted mb-2">These weeks have no intake. If the business was closed, record a shutdown and the week counts as zero. Otherwise investigate the week.</p>
+      <ul class="list-group mb-3">
+        {% for year, week in gaps %}
+        <li class="list-group-item d-flex flex-wrap align-items-center gap-2">
+          <span class="me-auto"><strong>SOI {{ year }} week {{ week.number }}</strong> &middot; {{ week.start | uk_date }} to {{ week.end | uk_date }}</span>
+          {% if week.releases %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=year) }}">Investigate</a>{% endif %}
+          {% if can_manage %}
+          <form method="post" action="{{ url_for('forecasting.business_event_save') }}" class="m-0">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="name" value="Shutdown SOI {{ year }} week {{ week.number }}">
+            <input type="hidden" name="event_type" value="shutdown">
+            <input type="hidden" name="scope" value="all">
+            <input type="hidden" name="start_date" value="{{ week.start.isoformat() }}">
+            <input type="hidden" name="end_date" value="{{ week.end.isoformat() }}">
+            <input type="hidden" name="return_extract" value="{{ extract.id }}">
+            <input type="hidden" name="return_year" value="{{ selected_year }}">
+            <button class="btn btn-sm btn-primary" type="submit">Record as shutdown</button>
+          </form>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% if flagged %}
+      <p class="mb-0">{{ flagged | length }} week{{ 's' if flagged | length != 1 }} with release exceptions. Resolve them in <a href="{{ url_for('forecasting.data_extract', extract_id=extract.id) }}">Review data</a>, or select an F week below to investigate it.</p>
+      {% endif %}
+      {% endif %}
+      {% if shutdown_names %}
+      <p class="small text-muted mt-2 mb-0">Shutdowns come from the <a href="{{ url_for('forecasting.business_events', extract_id=extract.id) }}">Business calendar</a>.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="card mb-3" aria-labelledby="year-summary-heading">
+    <div class="card-body">
+      <h2 class="h5" id="year-summary-heading">Coverage by year</h2>
+      <p class="small text-muted mb-2">{{ coverage(weeks) }}.</p>
+      <div class="table-responsive">
+        <table class="table table-sm table-hover align-middle mb-0 ai-coverage-years">
+          <thead><tr>
+            <th scope="col">Financial year</th>
+            <th scope="col" class="text-end">Weeks with GBP</th>
+            <th scope="col" class="text-end">Shutdown</th>
+            <th scope="col" class="text-end">Unavailable</th>
+            <th scope="col" class="text-end">Flagged</th>
+            <th scope="col" class="text-end">Partial</th>
+            <th scope="col" class="text-end">Net GBP</th>
+          </tr></thead>
+          <tbody>
+            {% for year in years | sort(reverse=true) %}
+            <tr{% if year == selected_year %} class="table-active"{% endif %}>
+              <th scope="row"><a href="{{ url_for('forecasting.intake_history', extract_id=extract.id, year=year, _anchor='year-weeks') }}"{% if year == selected_year %} aria-current="true"{% endif %}>SOI {{ year }}</a></th>
+              {{ summary_cells(years[year].values() | sum(start=[])) }}
+            </tr>
+            {% endfor %}
+          </tbody>
+          <tfoot><tr class="fw-semibold">
+            <th scope="row">All years</th>
+            {{ summary_cells(weeks) }}
+          </tr></tfoot>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="card mb-3" aria-labelledby="coverage-grid-heading">
+    <div class="card-body">
+      <h2 class="h5" id="coverage-grid-heading">Coverage by week</h2>
+      <div class="ai-coverage-legend small mb-2" aria-hidden="true">
+        <span><span class="ai-cov-cell ai-cov-observed"></span> Observed</span>
+        <span><span class="ai-cov-cell ai-cov-flagged">F</span> Release exceptions</span>
+        <span><span class="ai-cov-cell ai-cov-shutdown">S</span> Recorded shutdown (counts as zero)</span>
+        <span><span class="ai-cov-cell ai-cov-unavailable">U</span> Unavailable</span>
+        <span><span class="ai-cov-cell ai-cov-partial">P</span> Partial</span>
+        <span><span class="ai-cov-cell"></span> Outside extract</span>
+      </div>
+      <div class="table-responsive ai-coverage-scroll" tabindex="0" aria-label="Scroll coverage grid horizontally">
+        <table class="ai-coverage-grid">
+          <caption class="visually-hidden">Weekly coverage by financial year. Select a year to list its weeks or a week to investigate it.</caption>
+          <thead>
+            <tr><th scope="col" rowspan="2" class="ai-cov-year">Year</th>
+              {% for month, span in month_spans.items() %}<th scope="colgroup" colspan="{{ span }}" class="ai-cov-month">M{{ month }}</th>{% endfor %}
+            </tr>
+            <tr>{% for number in range(1, 54) %}<th scope="col" class="ai-cov-number">{{ number }}</th>{% endfor %}</tr>
+          </thead>
+          <tbody>
+            {% for year in years | sort(reverse=true) %}
+            <tr{% if year == selected_year %} class="ai-cov-selected"{% endif %}>
+              <th scope="row" class="ai-cov-year"><a href="{{ url_for('forecasting.intake_history', extract_id=extract.id, year=year, _anchor='year-weeks') }}"{% if year == selected_year %} aria-current="true"{% endif %}>SOI {{ year }}</a></th>
+              {% for number in range(1, 54) %}
+              {% set week = grid[year].get(number) %}
+              {% if week %}
+              {% set state = states[week.start] %}
+              {% set label = 'Week ' ~ number ~ ', ' ~ (week.start | uk_date) ~ ': ' ~ ('{:,.2f} GBP'.format(week.net_gbp) if week.net_gbp is not none else 'no GBP') ~ ', ' ~ state ~ ((': ' ~ shutdown_names[week.start]) if week.start in shutdown_names else '') %}
+              <td class="ai-cov-cell ai-cov-{{ state }}" title="{{ label }}">
+                {% set mark = {'flagged': 'F', 'unavailable': 'U', 'partial': 'P', 'shutdown': 'S'}.get(state, '') %}
+                {% if week.releases %}<a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=number, year=year) }}" aria-label="Investigate SOI {{ year }} {{ label }}">{{ mark }}</a>{% else %}<span class="visually-hidden">{{ label }}</span>{{ mark }}{% endif %}
+              </td>
+              {% else %}<td class="ai-cov-cell"></td>{% endif %}
               {% endfor %}
-              <details class="card mt-3">
-                <summary class="card-header">Calendar and coverage details</summary>
-                <div class="card-body small text-muted">
-                  Captured {{ extract.captured_at | utcfmt('uk-datetime') }}.
-                  Financial years start on the first Monday of January. Financial months follow 4-4-5, with week 53 in month 12.
-                  Periods use Epicor order date. Coverage describes saved observations through capture, not historical coverage verified against Finance.
-                  Flagged weeks may also lack a GBP value.
-                </div>
-              </details>
-            </tbody>
-          </table>
-        </div>
-      </details>
-      {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section class="card mb-3" aria-labelledby="year-weeks">
+    <div class="card-body">
+      <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+        <h2 class="h5 mb-0" id="year-weeks">SOI {{ selected_year }} weeks</h2>
+        <nav class="d-flex flex-wrap gap-1" aria-label="Financial year">
+          {% for year in years | sort(reverse=true) %}
+          <a class="btn btn-sm {{ 'btn-primary' if year == selected_year else 'btn-outline-secondary' }}" href="{{ url_for('forecasting.intake_history', extract_id=extract.id, year=year, _anchor='year-weeks') }}"{% if year == selected_year %} aria-current="page"{% endif %}>SOI {{ year }}</a>
+          {% endfor %}
+        </nav>
+      </div>
+      {% set months = years[selected_year] %}
+      <p class="small text-muted">{{ coverage(months.values() | sum(start=[])) }}.</p>
+      <div class="table-responsive">
+        <table class="table table-sm align-middle mb-0 ai-coverage-table">
+          <thead><tr>
+            <th scope="col">Week</th><th scope="col">Dates</th><th scope="col">Coverage</th>
+            <th scope="col" class="text-end">Net GBP</th><th scope="col" class="text-end">Included releases</th>
+            <th scope="col" class="text-end">Exception releases</th>
+          </tr></thead>
+          {% for month, month_weeks in months.items() %}
+          <tbody>
+            <tr class="ai-coverage-month">
+              <th scope="rowgroup" colspan="3">Month {{ month }} <span class="fw-normal small text-muted">&middot; {{ coverage(month_weeks) }}</span></th>
+              <td class="text-end">{{ '{:,.2f}'.format(month_weeks | rejectattr('net_gbp', 'none') | sum(attribute='net_gbp')) }}</td>
+              <td class="text-end">{{ month_weeks | sum(attribute='included') }}</td>
+              <td class="text-end">{{ month_weeks | sum(attribute='exceptions') }}</td>
+            </tr>
+            {% for week in month_weeks %}
+            <tr>
+              <th scope="row">{% if week.releases %}<a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=selected_year) }}">{{ week.number }}</a>{% else %}{{ week.number }}{% endif %}</th>
+              <td>{{ week.start | uk_date }} to {{ week.end | uk_date }}</td>
+              <td>
+                {% if week.partial %}Partial{% elif week.start in shutdown_names and states[week.start] == 'shutdown' %}Shutdown: {{ shutdown_names[week.start] }}{% elif week.net_gbp is none %}Unavailable{% else %}Observed{% endif %}
+                {% if week.exceptions %}&middot; flagged{% endif %}
+                {% if week.start in shutdown_names and states[week.start] != 'shutdown' %}&middot; during {{ shutdown_names[week.start] }}{% endif %}
+              </td>
+              <td class="text-end">{% if week.net_gbp is not none %}{{ '{:,.2f}'.format(week.net_gbp) }}{% else %}&mdash;{% endif %}</td>
+              <td class="text-end">{{ week.included }}</td>
+              <td class="text-end">{{ week.exceptions }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+          {% endfor %}
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <details class="card">
+    <summary class="card-header">Calendar rules</summary>
+    <div class="card-body small text-muted">
+      Captured {{ extract.captured_at | utcfmt('uk-datetime') }}.
+      Financial years start on the first Monday of January. Financial months follow 4-4-5, with week 53 in month 12.
+      Weeks use Epicor order date and saved observations through capture. Unavailable means no usable data, not zero.
+      An empty week inside a company-wide shutdown in the Business calendar counts as zero in forecasts.
+      Month totals add weeks with GBP only.
     </div>
   </details>
-  {% else %}
-  <p>No saved releases have a usable order date on or before capture.</p>
-  {% endfor %}
+  {% endif %}
 </div>
 {% endblock %}

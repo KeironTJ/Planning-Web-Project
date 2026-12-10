@@ -243,21 +243,27 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
         actual = None
         error = None
         if not fields_available:
+            state = "excluded"
             status = "Required GBP fields missing from actual extract"
             counts["excluded"] += 1
         elif week is None:
+            state = "pending"
             status = "No actual week in selected extract"
             counts["pending"] += 1
         elif week.partial:
+            state = "pending"
             status = "Target week is incomplete at extract capture"
             counts["pending"] += 1
         elif week.exceptions:
+            state = "excluded"
             status = "Quality-flagged week; excluded from scores"
             counts["excluded"] += 1
         elif week.net_gbp is None:
+            state = "excluded"
             status = "No usable actual value (not zero)"
             counts["excluded"] += 1
         else:
+            state = "scored"
             actual = week.net_gbp
             error = entry.forecast_gbp - actual
             status = (
@@ -276,6 +282,7 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
             "actual_gbp": actual,
             "error_gbp": error,
             "status": status,
+            "state": state,
             "issued_at": entry.issued_at,
             "issue_lead_days": issue_lead_days,
             "extract_hash": entry.extract_hash,
@@ -308,4 +315,45 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
         "summaries": summaries,
         "cohorts": cohorts,
         "fields_available": fields_available,
+    }
+
+
+def monitoring_focus(monitoring: dict, group: str | None, lead: str | None) -> dict:
+    """Select one group and lead without pooling independently issued forecasts."""
+    groups = [cohort["name"] for cohort in monitoring["cohorts"]]
+    if monitoring["summaries"]:
+        groups.append("")
+    if group is None:
+        group = "Weekly forecast" if "Weekly forecast" in groups else (groups[0] if groups else "")
+    elif group not in groups:
+        raise ValueError("Choose an available forecast group.")
+    cohort = next((item for item in monitoring["cohorts"] if item["name"] == group), None)
+    leads = sorted({row["issue_lead_days"] for row in cohort["rows"]}) if cohort else []
+    selected_lead = None
+    if leads:
+        if lead is None:
+            selected_lead = PRIMARY_LEAD_DAYS if PRIMARY_LEAD_DAYS in leads else leads[0]
+        else:
+            try:
+                selected_lead = int(lead)
+            except ValueError:
+                raise ValueError("Choose an available lead time.") from None
+            if selected_lead not in leads:
+                raise ValueError("Choose an available lead time.")
+    entries = [
+        entry for entry in monitoring["entries"]
+        if (entry["cohort"] or "") == group
+        and (selected_lead is None or entry["issue_lead_days"] == selected_lead)
+    ]
+    return {
+        "groups": groups, "group": group, "leads": leads, "lead": selected_lead,
+        "cohort": cohort, "entries": entries, "primary": selected_lead == PRIMARY_LEAD_DAYS,
+        "counts": {state: sum(entry["state"] == state for entry in entries)
+                   for state in ("scored", "pending", "excluded")},
+        "chart": [
+            {"week": entry["target_week_start"].isoformat(), "method": entry["method"],
+             "forecast": entry["forecast_gbp"], "actual": entry["actual_gbp"],
+             "error": entry["error_gbp"]}
+            for entry in entries
+        ],
     }

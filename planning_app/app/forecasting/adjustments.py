@@ -14,7 +14,7 @@ from app.auth.models import AuditLog
 from app.core.exceptions import ValidationError
 from app.extensions import db
 
-from .data_quality import SNAPSHOT_FIELDS, _append_data_decision, _lock_extract, _release_findings, _row_findings, _serialize, record_signature
+from .data_quality import RETIRED_REVIEW_RULES, RULES_VERSION, SNAPSHOT_FIELDS, _append_data_decision, _lock_extract, _release_findings, _row_findings, _serialize, record_signature
 from .models import ForecastDataDecision, ForecastDataExtract, ForecastDataRecord, ForecastReleaseAdjustment, ForecastRowExclusion
 from .weekly_intake import release_order_date
 
@@ -501,7 +501,7 @@ def create_adjusted_extract(extract_id, identity, expected_revision, user_id, *,
     }
     extract = ForecastDataExtract(
         captured_at=source.captured_at, captured_by_id=user_id, source=source.source,
-        rules_version=source.rules_version, row_count=0, content_hash="",
+        rules_version=RULES_VERSION, row_count=0, content_hash="",
         source_settings=settings, summary={}, derived_from_id=source.id,
     )
     db.session.add(extract)
@@ -569,7 +569,6 @@ def create_adjusted_extract(extract_id, identity, expected_revision, user_id, *,
         if not rows:
             continue
         order_count += 1
-        received = {data["order_received_date"] for _, data in rows if data["order_received_date"] is not None}
         for key_tail, members in groupby(rows, key=lambda pair: (pair[1]["order_line"], pair[1]["rel_num"])):
             release_rows = list(members)
             data_rows = [data for _, data in release_rows]
@@ -590,8 +589,6 @@ def create_adjusted_extract(extract_id, identity, expected_revision, user_id, *,
                     values = {row[field] for row in main}
                     if main and (None in values or len(values) != 1):
                         common.append(rule)
-            if len(received) > 1:
-                common.append("conflicting_received")
             for source_row_id, row in release_rows:
                 findings = common + _row_findings(row)
                 data = {field: _serialize(row[field]) for field in saved_fields}
@@ -619,7 +616,8 @@ def create_adjusted_extract(extract_id, identity, expected_revision, user_id, *,
     extract.content_hash = digest.hexdigest()
     extract.summary = {
         "flagged_rows": flagged, "release_count": release_count, "order_count": order_count,
-        "rules": source.summary["rules"], "counts": dict(counts),
+        "rules": {key: label for key, label in source.summary["rules"].items() if key not in RETIRED_REVIEW_RULES},
+        "counts": dict(counts),
     }
     if source.order_period:
         extract.summary["unassigned_releases"] = unassigned

@@ -1,10 +1,13 @@
 {% extends "forecasting/_base.html" %}
 {% block title %}{{ title }}{% endblock %}
-{% block tool_page_header %}<h1 class="h3 mb-3">{{ title }}</h1>{% endblock %}
+{% block tool_page_header %}
+<header class="ai-page-header">
+  <h1 class="h3 mb-1">{{ title }}</h1>
+  <p class="text-muted mb-0">Select customer sets and change dates to compare their recorded weekly intake.</p>
+</header>
+{% endblock %}
 {% block content %}
 <div class="container-fluid pb-4">
-  {% include "forecasting/_analysis_nav.html" %}
-  <div class="alert alert-warning">Descriptive review of one saved capture, not a causal estimate or customer-level forecast. Dates and customer sets are user-supplied context, not independently verified. Existing training data and runs are unchanged.</div>
   <section class="card mb-3"><div class="card-body">
     <h2 class="h5">Compare customer demand around business changes</h2>
     <form method="get">
@@ -29,11 +32,11 @@
   {% set columns = [('a',controls.label_a), ('b',controls.label_b), ('other','Other assigned customers'), ('unattributed','Unattributed'), ('company','Company total')] %}
   <section class="card mb-3"><div class="card-body">
     <h2 class="h5">Average weekly recorded net GBP</h2>
-    <p class="small text-muted">Only complete observed, unflagged, non-boundary weeks. Different periods have different lengths and seasons; percentage changes are descriptive, not an estimate of the transfer's causal impact. A positive before-period average is required for a percentage comparison.</p>
+    <p class="small text-muted">Averages use complete, unflagged weeks within each period. Percentage changes compare with a positive before-period average.</p>
     <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Period</th><th>Weeks</th>{% for key, label in columns %}<th>{{ label }}</th>{% endfor %}</tr></thead><tbody>
       {% for segment in review.segments %}<tr><th>{{ segment.label }}</th><td>{{ segment.weeks }}</td>{% for key, label in columns %}<td>{{ '{:,.2f}'.format(segment.averages[key]) if segment.averages[key] is not none else 'Unavailable' }}{% if segment.changes[key] is not none %}<br><span class="small text-muted">{{ '{:+.1f}%'.format(segment.changes[key]) }} vs before</span>{% endif %}</td>{% endfor %}</tr>{% endfor %}
     </tbody></table></div>
-    <p class="small text-warning">A zero customer contribution means no included value was attributed to that set in an observed company week. It does not independently confirm complete customer coverage or genuinely zero demand. Entirely unobserved weeks remain unavailable, never zero-filled.</p>
+    <p class="small text-muted">Zero: no included value assigned to this customer set. Unavailable: no observed company value for the week.</p>
   </div></section>
   <section class="card mb-3"><div class="card-body">
     <h2 class="h5">Weekly customer contributions</h2>
@@ -54,14 +57,14 @@
   </div></section>
   <section class="card mb-3"><div class="card-body">
     <h2 class="h5">Shutdown coverage and scoring gaps{% if run %} &middot; run {{ run.id }}{% endif %}</h2>
-    <p class="small text-muted">Uses the selected run's saved calendar and full evaluation period, independently of the customer-review date range. Overlap includes any event scope and is not necessarily a company-wide closure. Source rows count raw captured rows by order date, including assemblies and voids, not distinct releases.</p>
+    <p class="small text-muted">Uses the selected run's calendar and evaluation dates. Overlaps include all event scopes. Source rows include assemblies and voids; observed releases are counted separately.</p>
     {% if not run %}<p>Complete a rolling run to inspect its saved shutdown coverage.</p>{% else %}
     <div class="table-responsive"><table class="table table-sm"><thead><tr><th>Week starting</th><th>Source rows</th><th>Observed releases</th><th>Weekly actual</th><th>Scored?</th><th>Saved exclusion</th></tr></thead><tbody>
       {% for item in review.gaps %}<tr><th>{{ item.week.start | uk_date }}</th><td>{{ item.source_rows }}</td><td>{{ item.week.releases }}</td><td>{{ 'Unavailable' if item.company is none else 'Quality flagged' if item.week.exceptions else 'Observed' }}</td><td>{{ 'Yes' if item.scored else 'No' }}</td><td>{{ item.reasons | join('; ') if item.reasons else 'Eligible in the saved comparison' }}</td></tr>{% else %}<tr><td colspan="6">No recorded shutdown overlaps in this run's evaluation period.</td></tr>{% endfor %}
     </tbody></table></div>
     {% endif %}
-    <p class="small text-warning">No source rows does not distinguish genuine zero intake from an incomplete source. Verify the original order-date query and an independent count/value report before recording zeroes. A missing week also prevents later origins using four consecutive actual lags; later actuals can exist while their forecast origin remains ineligible.</p>
-    <p class="small">Bank holidays may explain changes in intake, but do not prove source completeness. Confirm the relevant business/customer holiday calendar before testing holiday or working-day features. No bank-holiday adjustments are applied by this review.</p>
+    <p class="small text-muted">For gaps, check the original order-date query against an independent count or value report. Review the saved exclusion reason for each unscored week.</p>
+    <p class="small">Record relevant holidays in the business calendar when investigating changes in intake.</p>
   </div></section>
   {% if can_manage %}
   <section class="card"><div class="card-body">
@@ -69,7 +72,7 @@
     <form method="post" action="{{ url_for('forecasting.data_extract_note', extract_id=extract.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">
       <label class="form-label" for="body">Extract note (edit to add supporting evidence)</label>
-      <textarea class="form-control mb-2" name="body" id="body" rows="4" required>Customer-change review, user-supplied context (not independently verified): {{ controls.label_a }} IDs {{ controls.customer_a | join(', ') }}; {{ controls.label_b }} IDs {{ controls.customer_b | join(', ') }}. First change effective {{ controls.change }}; second change / exit effective {{ controls.exit_date }}. Review {{ controls.start }} to {{ controls.end }}{% if run %}; shutdown coverage from run {{ run.id }}{% endif %}. Review link: {{ request.url }}</textarea>
+      <textarea class="form-control mb-2" name="body" id="body" rows="4" required>Customer-change review: {{ controls.label_a }} IDs {{ controls.customer_a | join(', ') }}; {{ controls.label_b }} IDs {{ controls.customer_b | join(', ') }}. First change effective {{ controls.change }}; second change / exit effective {{ controls.exit_date }}. Review {{ controls.start }} to {{ controls.end }}{% if run %}; shutdown coverage from run {{ run.id }}{% endif %}. Review link: {{ request.url }}</textarea>
       <button class="btn btn-sm btn-outline-primary" type="submit">Save as extract note</button>
     </form>
   </div></section>

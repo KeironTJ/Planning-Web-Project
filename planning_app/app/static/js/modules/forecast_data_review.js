@@ -24,7 +24,7 @@
         detailRow.hidden = !expanded;
         details.open = expanded;
         toggle.setAttribute('aria-expanded', String(expanded));
-        toggle.textContent = expanded ? 'Hide' : 'View';
+        toggle.textContent = expanded ? 'Close' : 'Review';
         toggle.setAttribute('aria-label', toggle.getAttribute('aria-label').replace(/^(View|Hide)/, expanded ? 'Hide' : 'View'));
     }
     for (const row of table.querySelectorAll('[data-review-row]')) {
@@ -58,7 +58,7 @@
     const selectAll = document.getElementById('select-page-reviews');
     const selectedCount = document.getElementById('selected-review-count');
     const selectedButton = document.getElementById('save-selected-reviews');
-    const confirmSelection = document.getElementById('selected-review-confirm');
+    const selectedActions = document.getElementById('selected-review-actions');
     const exclusionForm = document.getElementById('selected-exclusion');
     const exclusionButton = document.getElementById('save-selected-exclusions');
     const exclusionConfirm = document.getElementById('selected-exclusion-confirm');
@@ -67,31 +67,42 @@
     let submittingExclusion = false;
 
     const hasDraft = form => Boolean(form.elements.status.value || form.elements.rationale.value || form.elements.remember.checked);
+    function updateToolbar() {
+        toolbar.hidden = !forms.some(hasDraft) && !selections.some(input => input.checked) && !feedback.textContent;
+        document.getElementById('review-controls-link').hidden = toolbar.hidden;
+    }
     function updateSelection() {
         const selected = selections.filter(input => input.checked);
         const count = selected.length;
         const nonReviewable = selected.some(input => !byId.has(Number(input.dataset.reviewSelect)));
-        selectedCount.textContent = `${count} ${count === 1 ? 'row' : 'rows'} selected on this page.${nonReviewable ? ' Some selected rows have no findings and cannot receive a review.' : ''}`;
-        selectAll.checked = selections.length > 0 && count === selections.length;
-        selectAll.indeterminate = count > 0 && count < selections.length;
-        selectAll.disabled = saving;
+        selectedCount.textContent = count ? `${count} ${count === 1 ? 'row' : 'rows'} selected.${nonReviewable ? ' Rows without findings can only be excluded or restored.' : ''}` : '';
+        selectedActions.hidden = count === 0;
+        const reviewable = selections.filter(input => byId.has(Number(input.dataset.reviewSelect)));
+        const selectedReviewable = reviewable.filter(input => input.checked).length;
+        selectAll.checked = reviewable.length > 0 && selectedReviewable === reviewable.length;
+        selectAll.indeterminate = selectedReviewable > 0 && selectedReviewable < reviewable.length;
+        selectAll.disabled = saving || reviewable.length === 0;
         selections.forEach(input => { input.disabled = saving; });
         selectedButton.disabled = saving || count === 0 || nonReviewable;
         if (exclusionButton) exclusionButton.disabled = saving || count === 0;
+        updateToolbar();
     }
 
     function updateDrafts() {
         const count = forms.filter(hasDraft).length;
-        draftCount.textContent = count ? `${count} drafted ${count === 1 ? 'review' : 'reviews'} on this page` : 'No drafts on this page.';
+        draftCount.textContent = count ? `${count} drafted ${count === 1 ? 'review' : 'reviews'}` : '';
+        button.hidden = count === 0;
         button.disabled = saving || count === 0;
         for (const form of forms) {
             form.closest('[data-review-row]').querySelector('[data-draft-badge]').hidden = !hasDraft(form);
         }
+        updateToolbar();
     }
 
     function setFeedback(message, error = false) {
         feedback.textContent = message;
         feedback.className = error ? 'small text-danger' : 'small text-success';
+        updateToolbar();
     }
 
     async function save(drafts, shared = null) {
@@ -186,7 +197,8 @@
             if (suggestionForm) {
                 const remaining = document.querySelectorAll('input[name=suggestion][form=confirm-suggestions]').length;
                 if (!remaining) suggestionForm.remove();
-                else suggestionForm.querySelector('strong').textContent = `Previously reviewed: ${remaining} suggestion(s) on this page.`;
+                else suggestionForm.querySelector('strong').textContent = `${remaining} rows have previous decisions.`;
+                updatePreviousSelection();
             }
             const count = result.reviews.length;
             const scope = list.dataset.scope;
@@ -220,14 +232,12 @@
         input.hidden = false;
         input.addEventListener('click', event => event.stopPropagation());
         input.addEventListener('change', () => {
-            confirmSelection.checked = false;
             if (exclusionConfirm) exclusionConfirm.checked = false;
             updateSelection();
         });
     }
     selectAll.addEventListener('change', () => {
-        selections.forEach(input => { input.checked = selectAll.checked; });
-        confirmSelection.checked = false;
+        selections.forEach(input => { input.checked = selectAll.checked && byId.has(Number(input.dataset.reviewSelect)); });
         if (exclusionConfirm) exclusionConfirm.checked = false;
         updateSelection();
     });
@@ -281,6 +291,29 @@
         }
         submittingExclusion = true;
     });
+    function updatePreviousSelection() {
+        const count = document.querySelectorAll('input[name=suggestion][form=confirm-suggestions]:checked').length;
+        const apply = document.getElementById('apply-previous-decisions');
+        const label = document.getElementById('previous-decision-count');
+        if (apply) apply.disabled = saving || count === 0;
+        if (label) label.textContent = count ? `${count} selected.` : 'No previous decisions selected.';
+    }
+    document.querySelectorAll('input[name=suggestion][form=confirm-suggestions]').forEach(input => {
+        input.addEventListener('change', updatePreviousSelection);
+    });
+    for (const form of document.querySelectorAll('#confirm-suggestions, form[data-reuse-review]')) {
+        form.addEventListener('submit', event => {
+            if (saving || forms.some(hasDraft) || selections.some(input => input.checked)
+                || selectedForm.elements.rationale.value || selectedForm.elements.status.value
+                || exclusionForm?.elements.rationale.value || exclusionForm?.elements.action.value
+                || document.querySelector('input[name=suggestion][form=confirm-row-exclusion-suggestions]:checked')) {
+                event.preventDefault();
+                setFeedback('Save or clear other review drafts and selections before using previous decisions.', true);
+                return;
+            }
+            submittingExclusion = true;
+        });
+    }
     window.addEventListener('beforeunload', event => {
         if (submittingExclusion) return;
         if (!forms.some(hasDraft) && !selections.some(input => input.checked)
@@ -290,8 +323,8 @@
         event.preventDefault();
         event.returnValue = '';
     });
-    toolbar.hidden = false;
-    document.getElementById('review-controls-link').hidden = false;
+    selectAll.hidden = false;
+    updatePreviousSelection();
     updateDrafts();
     updateSelection();
 })();

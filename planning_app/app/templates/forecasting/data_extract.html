@@ -2,7 +2,7 @@
 {% macro worklist_links(extract_id, finding=none, gbp_group=none) %}
 <div class="d-flex flex-wrap gap-2" role="group" aria-label="CSV worklists">
   {% for status, label in [('unreviewed', 'Not reviewed'), ('investigate', 'Needs investigation'), ('source_correction', 'Source correction required')] %}
-  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.source_correction_worklist', extract_id=extract_id, status=status, finding=finding, gbp_group=gbp_group) }}">{{ label }} (CSV)</a>
+  <a class="btn btn-sm btn-outline-primary" download href="{{ url_for('forecasting.source_correction_worklist', extract_id=extract_id, status=status, finding=finding, gbp_group=gbp_group) }}">{{ label }} (CSV)</a>
   {% endfor %}
 </div>
 {% endmacro %}
@@ -15,12 +15,6 @@
   <span>Page {{ records.page }} of {{ records.pages }}</span>
   <div class="d-flex flex-wrap align-items-center gap-2">
     {% if records.has_prev %}<a href="{{ url_for('forecasting.data_extract', extract_id=extract.id, scope=scope, finding=finding, gbp_group=gbp_group, release=release_anchor, page=records.prev_num, per_page=page_size_param, week=investigation_week, year=investigation_year, _anchor='saved-records') }}">Previous</a>{% endif %}
-    {% for number in records.iter_pages() %}
-      {% if number %}
-        {% if number == records.page %}<strong aria-current="page">{{ number }}</strong>
-        {% else %}<a href="{{ url_for('forecasting.data_extract', extract_id=extract.id, scope=scope, finding=finding, gbp_group=gbp_group, release=release_anchor, page=number, per_page=page_size_param, week=investigation_week, year=investigation_year, _anchor='saved-records') }}" aria-label="Page {{ number }}">{{ number }}</a>{% endif %}
-      {% else %}<span aria-hidden="true">&hellip;</span>{% endif %}
-    {% endfor %}
     {% if records.has_next %}<a href="{{ url_for('forecasting.data_extract', extract_id=extract.id, scope=scope, finding=finding, gbp_group=gbp_group, release=release_anchor, page=records.next_num, per_page=page_size_param, week=investigation_week, year=investigation_year, _anchor='saved-records') }}">Next</a>{% endif %}
   </div>
 </nav>
@@ -42,9 +36,9 @@
 
 {% block content %}
 <div class="container-fluid pb-3">
-  <div class="alert alert-warning" role="status">
-    Reviews and adjustments record evidence; they do not change this saved extract or Epicor. Adjustments only affect a separately created adjusted extract.
-  </div>
+  <ol class="ai-weekly-steps mb-3" aria-label="Data review steps">
+    <li>Filter the records.</li><li>Open a row and save a decision.</li><li>Continue to intake analysis.</li>
+  </ol>
   {% if extract.derived_from_id %}
   <div class="alert alert-info" role="status">Reviews are carried forward from the original extract only when the entire captured order and its findings are unchanged. Changed orders need review again; excluded rows are not present. Carried reviews link to their original evidence.</div>
   <details class="card mb-3">
@@ -63,7 +57,7 @@
   <details class="card mb-3">
     <summary class="card-header fw-semibold">Planning adjustments ({{ adjustments.values() | selectattr('action', 'ne', 'clear') | list | length }} releases and {{ row_exclusions.values() | selectattr('action', 'equalto', 'exclude') | list | length }} rows active)</summary>
     <div class="card-body">
-      <p class="small">These decisions do not alter this extract. The adjusted extract uses the latest decisions below, retains the original date selection, and is retrospective.</p>
+      <p class="small">Check the decisions below, then create an adjusted extract using the original date selection.</p>
       <ul class="small">
       {% for key, entry in adjustments.items() %}
         <li>Order {{ key[0] }} / line {{ key[1] }} / release {{ key[2] }}: {{ entry.action }}{% if entry.corrections %} — {{ entry.corrections }}{% endif %}; {{ entry.rationale }} (adjustment {{ entry.id }})</li>
@@ -94,7 +88,7 @@
         <input type="hidden" name="expected_row_revision" value="{{ row_exclusion_revision }}">
         <div class="form-check">
           <input class="form-check-input" type="checkbox" name="confirm" value="yes" id="confirm-adjusted-extract" required>
-          <label class="form-check-label" for="confirm-adjusted-extract">I have checked the latest adjustments and understand the adjusted extract is retrospective.</label>
+          <label class="form-check-label" for="confirm-adjusted-extract">I have checked the latest adjustments to apply to the new extract.</label>
         </div>
         <button class="btn btn-sm btn-primary mt-2">Create adjusted extract</button>
       </form>
@@ -106,13 +100,13 @@
   <section class="card mb-3" aria-labelledby="review-progress">
     <div class="card-body">
       <h2 class="h5" id="review-progress">Review progress</h2>
-      <p class="small text-muted mb-2">Select an outcome to see its rows across all findings. Counts cover all flagged rows in this extract.</p>
+      <p class="small text-muted mb-2">Start with Not reviewed. Saved decisions move rows into the corresponding status.</p>
       <nav class="d-flex flex-wrap gap-2 mb-3" aria-label="Filter by latest review status">
         {% for status, label in [('unreviewed', 'Not reviewed'), ('investigate', decision_statuses.investigate), ('source_correction', decision_statuses.source_correction), ('accepted', decision_statuses.accepted)] %}
         <a class="btn btn-sm {{ review_badges[status] }}" href="{{ url_for('forecasting.data_extract', extract_id=extract.id, scope=status, per_page=page_size_param, _anchor='saved-records') }}">
           {{ label }}:
           {% if status == 'unreviewed' %}
-          <strong id="unreviewed-count" data-flagged="{{ extract.summary.flagged_rows }}">{{ extract.summary.flagged_rows - (review_counts.values() | sum) }}</strong>
+          <strong id="unreviewed-count" data-flagged="{{ review_summary.flagged_rows }}">{{ review_summary.flagged_rows - (review_counts.values() | sum) }}</strong>
           {% else %}
           <strong data-review-count="{{ status }}">{{ review_counts.get(status, 0) }}</strong>
           {% endif %}
@@ -130,13 +124,10 @@
     </div>
   </section>
 
-  <details class="card mb-3"{% if not release and not finding %} open{% endif %}>
-    <summary class="card-header fw-semibold" id="finding-summary">Findings by type</summary>
+  <details class="card mb-3">
+    <summary class="card-header fw-semibold" id="finding-summary">Finding totals</summary>
     <div class="card-body">
-      <p class="small text-muted mb-2">A saved outcome counts as reviewed, not resolved. A row can have more than one finding. Select a finding to keep the current status filter, or a not-reviewed count to see outstanding rows.</p>
-      {% if extract.derived_from_id is none %}
-      <p class="small text-muted mb-2">Planned rows have an active adjustment or exclusion; this may not address the finding. Changes apply only in a separate adjusted extract.</p>
-      {% endif %}
+      <p class="small text-muted mb-2">Select a finding or a Not reviewed count to filter records. Rows can have more than one finding.</p>
       <div class="ai-findings-legend small text-muted mb-2" aria-label="Finding review status key">
         <span class="ai-finding-state" data-state="attention">Some rows not reviewed</span>
         <span class="ai-finding-state" data-state="reviewed">All affected rows reviewed</span>
@@ -153,8 +144,8 @@
           {% if extract.derived_from_id is none %}<th scope="col" class="text-end"><span class="d-none d-sm-inline">Planned rows</span><span class="d-sm-none">Planned</span></th>{% endif %}
         </tr></thead>
         <tbody>
-        {% for rule, label in extract.summary.rules.items() %}
-        {% set total = extract.summary.counts.get(rule, 0) %}
+        {% for rule, label in review_summary.rules.items() %}
+        {% set total = review_summary.counts.get(rule, 0) %}
         {% set reviewed = finding_review_counts.get(rule, 0) %}
         {% set state = 'clear' if not total else 'attention' if reviewed < total else 'reviewed' %}
         {% set state_label = 'No affected rows' if state == 'clear' else 'Some rows not reviewed' if state == 'attention' else 'All affected rows reviewed' %}
@@ -181,17 +172,17 @@
     </div>
   </details>
 
-  <h2 class="h5" id="saved-records">Saved rows</h2>
-  {% if can_manage and extract.derived_from_id is none %}
-  <p class="small"><a href="{{ url_for('forecasting.data_extract', extract_id=extract.id, scope='exclusion_suggestions', per_page=page_size_param, _anchor='saved-records') }}">Find suggested row exclusions across this extract</a></p>
-  {% endif %}
-  <form method="get" action="#saved-records" class="d-flex flex-wrap gap-2 align-items-center mb-3">
+  <section class="card mb-3" aria-labelledby="review-filters-heading">
+  <div class="card-body">
+  <h2 class="h5" id="review-filters-heading">1. Filters</h2>
+  <form method="get" action="#saved-records" class="row g-3 align-items-end mb-3">
     {% if release %}<input type="hidden" name="release" value="{{ release_anchor }}">{% endif %}
     {% if gbp_group %}<input type="hidden" name="gbp_group" value="{{ gbp_group }}">{% endif %}
     {% if investigation_week is not none %}<input type="hidden" name="week" value="{{ investigation_week }}">{% endif %}
     {% if investigation_year is not none %}<input type="hidden" name="year" value="{{ investigation_year }}">{% endif %}
-    <label for="review-scope" class="form-label mb-0">Show</label>
-    <select name="scope" id="review-scope" class="form-select w-auto">
+    <div class="col-md-4">
+    <label for="review-scope" class="form-label">Review status</label>
+    <select name="scope" id="review-scope" class="form-select">
       <option value="findings" {% if scope == 'findings' %}selected{% endif %}>Rows with findings</option>
       <option value="unreviewed" {% if scope == 'unreviewed' %}selected{% endif %}>Not reviewed</option>
       {% for status, label in decision_statuses.items() %}
@@ -200,20 +191,25 @@
       <option value="all" {% if scope == 'all' %}selected{% endif %}>All saved rows</option>
       {% if can_manage and extract.derived_from_id is none %}<option value="exclusion_suggestions" {% if scope == 'exclusion_suggestions' %}selected{% endif %}>Suggested row exclusions</option>{% endif %}
     </select>
-    <label for="review-finding" class="form-label mb-0">Finding type</label>
-    <select name="finding" id="review-finding" class="form-select w-auto">
+    </div>
+    <div class="col-md-5">
+    <label for="review-finding" class="form-label">Finding</label>
+    <select name="finding" id="review-finding" class="form-select">
       <option value="">All finding types</option>
-      {% for rule, label in extract.summary.rules.items() %}
+      {% for rule, label in review_summary.rules.items() if review_summary.counts.get(rule, 0) or rule == finding %}
       <option value="{{ rule }}" {% if finding == rule %}selected{% endif %}>
-        {{ label }} ({{ extract.summary.counts.get(rule, 0) }})
+        {{ label }} ({{ review_summary.counts.get(rule, 0) }})
       </option>
       {% endfor %}
     </select>
-    <label for="review-page-size" class="form-label mb-0">Rows per page</label>
-    <select name="per_page" id="review-page-size" class="form-select w-auto">
+    </div>
+    <div class="col-md-3">
+    <label for="review-page-size" class="form-label">Rows per page</label>
+    <select name="per_page" id="review-page-size" class="form-select">
       {% for size in page_sizes %}<option value="{{ size }}"{% if records.per_page == size %} selected{% endif %}>{{ size }}</option>{% endfor %}
     </select>
-    <button class="btn btn-outline-primary" type="submit">Apply</button>
+    </div>
+    <div class="col-12"><button class="btn btn-primary" type="submit">Apply filters</button></div>
   </form>
   <div id="active-review-filters" class="border rounded p-2 mb-3" aria-label="Active saved row filters">
     <div class="d-flex flex-wrap align-items-center gap-2">
@@ -241,8 +237,10 @@
       <span class="small text-muted">None (all saved rows)</span>
       {% endif %}
     </div>
-    <div class="small text-muted mt-1">Filters combine. Remove one above or clear all to show all saved rows.{% if investigation_week is not none %} The link back to week {{ investigation_week }} remains available.{% endif %}</div>
+    <div class="small text-muted mt-1">Both status and finding apply together.</div>
   </div>
+  </div>
+  </section>
   {% if gbp_group_counts is not none %}
   <section class="border rounded p-3 mb-3" aria-labelledby="gbp-group-heading">
     <h3 class="h6" id="gbp-group-heading">Nonpositive GBP breakdown</h3>
@@ -273,7 +271,8 @@
     </div>
   </section>
   {% endif %}
-  <p class="small text-muted">{{ records.total }} matching saved records{% if scope not in ('findings', 'all') %} when this page was opened{% endif %}. Each review applies to all findings shown for that row.</p>
+  <h2 class="h5" id="saved-records">2. Review records</h2>
+  <p class="small text-muted">{{ records.total }} matching saved records. Open a row to review its findings and save a decision.</p>
   {% if can_manage and finding and not release and investigation_week is none %}
   <section class="border rounded p-3 mb-3" aria-label="Bulk review and export for this finding">
     {% if bulk_preview and bulk_preview.count %}
@@ -322,13 +321,18 @@
     <input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">
     <input type="hidden" name="page" value="{{ records.page }}">
     {% if page_size_param %}<input type="hidden" name="per_page" value="{{ page_size_param }}">{% endif %}
-    <strong>Previously reviewed: {{ suggestions|length }} suggestion(s) on this page.</strong>
-    <div class="small">Open the marked rows and check their earlier evidence. Select the decisions to confirm; none are applied automatically. Matching requires the entire captured order and findings to be unchanged.</div>
-    <div class="form-check my-2">
-      <input class="form-check-input" type="checkbox" id="confirm-reuse" name="confirm" value="yes" required>
-      <label class="form-check-label" for="confirm-reuse">I have checked the selected decisions and their evidence.</label>
-    </div>
-    <button class="btn btn-sm btn-primary" type="submit">Confirm selected suggestions</button>
+    <input type="hidden" name="scope" value="{{ scope }}">
+    <input type="hidden" name="finding" value="{{ finding }}">
+    {% if gbp_group %}<input type="hidden" name="gbp_group" value="{{ gbp_group }}">{% endif %}
+    {% if release_anchor %}<input type="hidden" name="release" value="{{ release_anchor }}">{% endif %}
+    {% if investigation_week is not none %}<input type="hidden" name="week" value="{{ investigation_week }}">{% endif %}
+    {% if investigation_year is not none %}<input type="hidden" name="year" value="{{ investigation_year }}">{% endif %}
+    <input type="hidden" name="confirm" value="yes">
+    <strong>{{ suggestions|length }} rows have previous decisions.</strong>
+    <div class="small">Open a marked row and choose Use previous decision, or select earlier decisions to apply together.</div>
+    <button class="btn btn-sm btn-primary mt-2" type="submit" id="apply-previous-decisions" disabled>Apply selected previous decisions</button>
+    <span class="small ms-2" id="previous-decision-count" role="status">No previous decisions selected.</span>
+    <noscript><button class="btn btn-sm btn-primary mt-2" type="submit">Apply selected previous decisions</button></noscript>
   </form>
   {% endif %}
   {% if row_exclusion_hints and can_manage %}
@@ -359,18 +363,13 @@
   <div id="review-toolbar" class="bg-body border rounded p-2 mb-2" tabindex="-1" hidden>
     <div class="d-flex flex-wrap gap-2 align-items-center">
       <button type="button" class="btn btn-sm btn-primary" id="save-review-batch" disabled>Save drafted reviews</button>
-      <span class="small text-muted" id="review-draft-count" tabindex="-1">No drafts on this page.</span>
+      <span class="small text-muted" id="review-draft-count" tabindex="-1"></span>
     </div>
-    <div class="small text-muted">Open rows to enter an outcome and evidence, then save them together.</div>
-    <div class="form-check mt-2">
-      <input class="form-check-input" type="checkbox" id="select-page-reviews">
-      <label class="form-check-label" for="select-page-reviews">Select all rows on this page</label>
-    </div>
-    <p class="small mb-2" id="selected-review-count" aria-live="polite">0 rows selected on this page.</p>
-    <details class="mt-2">
-      <summary class="small fw-semibold">Review selected rows on this page</summary>
+    <p class="small mb-2" id="selected-review-count" aria-live="polite"></p>
+    <div class="mt-2" id="selected-review-actions" hidden>
+      <h3 class="h6">Save one decision for selected rows</h3>
       <form id="selected-review" class="mt-2">
-        <p class="small text-muted mb-2">The outcome applies to all findings on each selected row. Only rows with findings can be reviewed. Existing outcomes are replaced as the latest review; their history is retained. Selection does not carry to other pages.</p>
+        <p class="small text-muted mb-2">Choose an outcome and reason for the selected rows on this page.</p>
         <div class="row g-2">
           <div class="col-md-4">
             <label for="selected-review-outcome" class="form-label small">Shared outcome</label>
@@ -380,7 +379,7 @@
             </select>
           </div>
           <div class="col-md-8">
-            <label for="selected-review-evidence" class="form-label small">Shared reason and supporting evidence (no personal details)</label>
+            <label for="selected-review-evidence" class="form-label small">Reason</label>
             <textarea id="selected-review-evidence" name="rationale" class="form-control form-control-sm" rows="2" maxlength="2000" required></textarea>
           </div>
         </div>
@@ -388,16 +387,12 @@
           <input class="form-check-input" type="checkbox" id="selected-review-remember" name="remember">
           <label class="form-check-label small" for="selected-review-remember">Remember these decisions for matching future extracts</label>
         </div>
-        <div class="form-check">
-          <input class="form-check-input" type="checkbox" id="selected-review-confirm" required>
-          <label class="form-check-label small" for="selected-review-confirm">Apply this outcome and reason to the selected rows.</label>
-        </div>
         <button type="submit" class="btn btn-sm btn-primary mt-2" id="save-selected-reviews" disabled>Save selected reviews</button>
       </form>
-    </details>
+    </div>
     {% if extract.derived_from_id is none %}
     <details class="mt-2">
-      <summary class="small fw-semibold">Exclude or restore selected rows</summary>
+      <summary class="small fw-semibold">Advanced: exclude or restore selected rows</summary>
       <form id="selected-exclusion" class="mt-2" method="post" action="{{ url_for('forecasting.data_extract_row_exclusions', extract_id=extract.id) }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">
@@ -429,45 +424,34 @@
   </div>
   {% endif %}
 
-  <p class="small text-muted mb-1">Scroll horizontally to see all columns. Expand a row for its evidence and actions.</p>
+  <p class="small text-muted mb-1">Use Review to open a row. Select rows to save the same decision together.</p>
   <div id="review-scroll-top" class="ai-review-scroll-top" role="region" aria-label="Scroll saved rows horizontally" tabindex="0" hidden><div></div></div>
   <div id="review-table-scroll" class="ai-review-table-scroll" role="region" aria-label="Saved records table" tabindex="0">
   <table class="table table-sm ai-review-table">
     <caption class="visually-hidden">Saved records and review outcomes</caption>
     <thead><tr>
-      {% if can_manage %}<th scope="col">Select</th>{% endif %}
+      {% if can_manage %}<th scope="col"><input class="form-check-input" type="checkbox" id="select-page-reviews" aria-label="Select all rows on this page" hidden></th>{% endif %}
       <th scope="col" class="ai-review-order">Order / line / release</th>
-      <th scope="col">Details</th><th scope="col">Review outcome</th>
-      <th scope="col">Quantity</th><th scope="col">Release value (GBP)</th><th scope="col">Void</th>
-      <th scope="col">Order date</th><th scope="col">Required ship-by</th><th scope="col">Finding</th>
-      <th scope="col">Assembly</th><th scope="col">UOM</th>
-      <th scope="col">Customer ID</th><th scope="col">Customer group</th>
-      <th scope="col">Model</th><th scope="col">Size</th><th scope="col">Production size</th>
+      <th scope="col">Review</th><th scope="col">Status</th>
+      <th scope="col">Quantity</th><th scope="col">GBP</th>
+      <th scope="col">Order date</th><th scope="col">Finding</th>
     </tr></thead>
   {% for record in records.items %}
-  {% set status = record.decisions[0].status if record.decisions else ('unreviewed' if record.has_findings else 'no_findings') %}
+  {% set row_findings = review_findings[record.id] %}
+  {% set status = record.decisions[0].status if record.decisions else ('unreviewed' if row_findings else 'no_findings') %}
   <tbody id="record-{{ record.id }}" data-review-row>
     <tr>
-      {% if can_manage %}<td>{% if record.has_findings or extract.derived_from_id is none %}<input type="checkbox" class="form-check-input" data-review-select="{{ record.id }}"{% if extract.derived_from_id is none %} name="record_id" value="{{ record.id }}" form="selected-exclusion"{% endif %} aria-label="Select order {{ record.data.order_num }}, line {{ record.data.order_line }}, release {{ record.data.rel_num }}, source row {{ record.source_row_id }}" hidden>{% endif %}</td>{% endif %}
+      {% if can_manage %}<td>{% if row_findings or extract.derived_from_id is none %}<input type="checkbox" class="form-check-input" data-review-select="{{ record.id }}"{% if extract.derived_from_id is none %} name="record_id" value="{{ record.id }}" form="selected-exclusion"{% endif %} aria-label="Select order {{ record.data.order_num }}, line {{ record.data.order_line }}, release {{ record.data.rel_num }}, source row {{ record.source_row_id }}" hidden>{% endif %}</td>{% endif %}
       <th scope="row" class="ai-review-order" aria-label="Order {{ record.data.order_num }} / line {{ record.data.order_line }} / release {{ record.data.rel_num }}">{{ record.data.order_num }} / {{ record.data.order_line }} / {{ record.data.rel_num }}</th>
-      <td><button type="button" class="btn btn-sm btn-outline-primary" data-review-toggle aria-controls="record-detail-{{ record.id }}" aria-expanded="false" aria-label="View details for order {{ record.data.order_num }}, line {{ record.data.order_line }}, release {{ record.data.rel_num }}, source row {{ record.source_row_id }}" hidden>View</button></td>
-      <td><span class="badge {{ review_badges[status] }} me-2" data-latest-review>{{ decision_statuses.get(status, 'Not reviewed' if record.has_findings else 'No findings') }}</span>{% if row_exclusions.get(record.id) and row_exclusions[record.id].action == 'exclude' %}<span class="badge text-bg-warning">Row exclusion planned</span>{% endif %}{% if record.id in row_exclusion_hints %}<span class="badge text-bg-info">Exclusion suggested</span>{% endif %}{% if record.id in suggestions %}<span class="badge text-bg-info" data-suggestion-badge>Previously reviewed</span>{% endif %}<span class="badge text-bg-warning ms-1" data-draft-badge hidden>Draft</span></td>
+      <td><button type="button" class="btn btn-sm btn-outline-primary" data-review-toggle aria-controls="record-detail-{{ record.id }}" aria-expanded="false" aria-label="View details for order {{ record.data.order_num }}, line {{ record.data.order_line }}, release {{ record.data.rel_num }}, source row {{ record.source_row_id }}" hidden>Review</button></td>
+      <td><span class="badge {{ review_badges[status] }} me-2" data-latest-review>{{ decision_statuses.get(status, 'Not reviewed' if row_findings else 'No findings') }}</span>{% if row_exclusions.get(record.id) and row_exclusions[record.id].action == 'exclude' %}<span class="badge text-bg-warning">Row exclusion planned</span>{% endif %}{% if record.id in row_exclusion_hints %}<span class="badge text-bg-info">Exclusion suggested</span>{% endif %}{% if record.id in suggestions %}<span class="badge text-bg-info" data-suggestion-badge>Previously reviewed</span>{% endif %}<span class="badge text-bg-warning ms-1" data-draft-badge hidden>Draft</span></td>
       <td data-field="release_qty">{{ record.data.release_qty if record.data.release_qty is not none else "Missing" }}</td>
       <td data-field="release_price_gbp">{{ record.data.release_price_gbp if record.data.release_price_gbp is not none else "Missing" }}</td>
-      <td data-field="void_line">{{ 'Yes' if record.data.void_line is sameas true else ('No' if record.data.void_line is sameas false else 'Unknown') }}</td>
       <td data-field="order_date">{{ record.data.order_date | default(none) | uk_date or "Missing" }}</td>
-      <td data-field="req_date">{{ record.data.req_date | default(none) | uk_date or "Missing" }}</td>
-      {% set shown_finding = finding if finding in record.findings else record.findings | first | default(none) %}
-      <td>{% if shown_finding %}<span class="ai-review-finding" title="{{ extract.summary.rules[shown_finding] }}{% if record.findings | length > 1 %} (+{{ record.findings | length - 1 }} more){% endif %}">{{ extract.summary.rules[shown_finding] }}{% if record.findings | length > 1 %} (+{{ record.findings | length - 1 }} more){% endif %}</span>{% else %}None{% endif %}</td>
-      <td data-field="assembly_seq">{{ record.data.assembly_seq if record.data.assembly_seq is not none else "None" }}</td>
-      <td>{{ record.data.ium or "Missing" }}</td>
-      <td data-field="customer_id">{{ captured_value(record.data, 'customer_id') }}</td>
-      <td>{{ captured_value(record.data, 'customer_group') }}</td>
-      <td data-field="model">{{ captured_value(record.data, 'model') }}</td>
-      <td>{{ captured_value(record.data, 'size_desc') }}</td>
-      <td>{{ captured_value(record.data, 'prod_size') }}</td>
+      {% set shown_finding = finding if finding in row_findings else row_findings | first | default(none) %}
+      <td>{% if shown_finding %}<span class="ai-review-finding" title="{{ review_summary.rules[shown_finding] }}{% if row_findings | length > 1 %} (+{{ row_findings | length - 1 }} more){% endif %}">{{ review_summary.rules[shown_finding] }}{% if row_findings | length > 1 %} (+{{ row_findings | length - 1 }} more){% endif %}</span>{% else %}None{% endif %}</td>
     </tr>
-    <tr data-review-detail-row><td colspan="{{ 17 if can_manage else 16 }}" class="p-0">
+    <tr data-review-detail-row><td colspan="{{ 8 if can_manage else 7 }}" class="p-0">
     <details id="record-detail-{{ record.id }}" data-row-details>
     <summary class="small p-2">View details for order {{ record.data.order_num }} / line {{ record.data.order_line }} / release {{ record.data.rel_num }} (source row {{ record.source_row_id }})</summary>
     <div class="ai-review-detail border-top p-3">
@@ -485,6 +469,15 @@
       <div class="ai-review-context small mb-2">
         <div><strong>Job:</strong> {{ record.data.job_num or "not supplied" }}</div>
         <div><strong>Received:</strong> {{ record.data.order_received_date | default(none) | uk_date or "Missing" }}</div>
+        <div><strong>Required ship-by:</strong> <span data-field="req_date">{{ record.data.req_date | default(none) | uk_date or "Missing" }}</span></div>
+        <div><strong>Void:</strong> <span data-field="void_line">{{ 'Yes' if record.data.void_line is sameas true else ('No' if record.data.void_line is sameas false else 'Unknown') }}</span></div>
+        <div><strong>Assembly:</strong> <span data-field="assembly_seq">{{ record.data.assembly_seq if record.data.assembly_seq is not none else "None" }}</span></div>
+        <div><strong>UOM:</strong> {{ record.data.ium or "Missing" }}</div>
+        <div><strong>Customer:</strong> <span data-field="customer_id">{{ captured_value(record.data, 'customer_id') }}</span></div>
+        <div><strong>Customer group:</strong> {{ captured_value(record.data, 'customer_group') }}</div>
+        <div><strong>Model:</strong> <span data-field="model">{{ captured_value(record.data, 'model') }}</span></div>
+        <div><strong>Size:</strong> {{ captured_value(record.data, 'size_desc') }}</div>
+        <div><strong>Production size:</strong> {{ captured_value(record.data, 'prod_size') }}</div>
         {% if 'model' in record.data %}
         {% set model_name = (record.data.model or '')|trim %}
         <div><strong>Current model category:</strong> {{ model_categories.get(model_name, "Unclassified") }}</div>
@@ -499,19 +492,19 @@
          href="{{ url_for('forecasting.nonpositive_gbp', extract_id=extract.id, group=gbp_group, release=record.id, scope=scope, _anchor='release-evidence') }}">Compare saved GBP and void observations</a>
       {% endif %}
       </section>
-      {% if record.findings %}
+      {% if row_findings %}
       <section class="ai-review-panel">
-      <h4 class="h6">Findings <span class="badge text-bg-secondary">{{ record.findings | length }}</span></h4>
+      <h4 class="h6">Findings <span class="badge text-bg-secondary">{{ row_findings | length }}</span></h4>
       <ul class="small mb-0">
-        {% for rule in record.findings %}
-        <li>{{ extract.summary.rules[rule] }}</li>
+        {% for rule in row_findings %}
+        <li>{{ review_summary.rules[rule] }}</li>
         {% endfor %}
       </ul>
       </section>
       {% else %}
       <section class="ai-review-panel">
         <h4 class="h6">Findings</h4>
-        <p class="small mb-0">No findings under {{ extract.rules_version }}. This does not establish training readiness.</p>
+        <p class="small mb-0">No findings under {{ extract.rules_version }}. Next, check weekly coverage.</p>
       </section>
       {% endif %}
       {% set adjustment_key = (record.data.order_num, record.data.order_line, record.data.rel_num) %}
@@ -542,9 +535,24 @@
           &middot; reviewer ID {{ prior.reviewed_by_id if prior.reviewed_by_id is not none else "unavailable" }}
           &middot; {{ prior.reviewed_at | utcfmt('uk-datetime') }}</div>
         {% if can_manage %}
+        <form method="post" action="{{ url_for('forecasting.data_extract_confirm_suggestions', extract_id=extract.id) }}" data-reuse-review class="mt-2">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">
+          <input type="hidden" name="confirm" value="yes">
+          <input type="hidden" name="suggestion" value="{{ record.id }}:{{ prior.id }}">
+          <input type="hidden" name="scope" value="{{ scope }}">
+          <input type="hidden" name="finding" value="{{ finding }}">
+          <input type="hidden" name="page" value="{{ records.page }}">
+          {% if page_size_param %}<input type="hidden" name="per_page" value="{{ page_size_param }}">{% endif %}
+          {% if release_anchor %}<input type="hidden" name="release" value="{{ release_anchor }}">{% endif %}
+          {% if gbp_group %}<input type="hidden" name="gbp_group" value="{{ gbp_group }}">{% endif %}
+          {% if investigation_week is not none %}<input type="hidden" name="week" value="{{ investigation_week }}">{% endif %}
+          {% if investigation_year is not none %}<input type="hidden" name="year" value="{{ investigation_year }}">{% endif %}
+          <button class="btn btn-sm btn-primary" type="submit">Use previous decision</button>
+        </form>
         <div class="form-check mt-2">
           <input class="form-check-input" type="checkbox" id="suggestion-{{ record.id }}" name="suggestion" value="{{ record.id }}:{{ prior.id }}" form="confirm-suggestions">
-          <label class="form-check-label" for="suggestion-{{ record.id }}">Select this decision for confirmation</label>
+          <label class="form-check-label" for="suggestion-{{ record.id }}">Include in selected previous decisions</label>
         </div>
         {% endif %}
       </div>
@@ -559,7 +567,7 @@
           {% endfor %}
         </ol>
       </details>
-      {% if can_manage and record.has_findings %}
+      {% if can_manage and row_findings %}
       <form method="post" action="{{ url_for('forecasting.data_record_review', record_id=record.id) }}" data-record-id="{{ record.id }}">
         <h5 class="small fw-semibold">Review this row</h5>
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -581,7 +589,7 @@
             </select>
           </div>
           <div class="col-12">
-            <label for="evidence-{{ record.id }}" class="form-label small">Reason and supporting evidence (no personal details)</label>
+            <label for="evidence-{{ record.id }}" class="form-label small">Reason</label>
             <textarea id="evidence-{{ record.id }}" name="rationale" class="form-control form-control-sm" rows="2" maxlength="2000" required></textarea>
           </div>
           <div class="col-12 form-check ms-2">
@@ -589,7 +597,7 @@
             <label class="form-check-label small" for="remember-{{ record.id }}">Remember this decision for matching future extracts</label>
           </div>
           <div class="col-12 d-flex justify-content-end">
-            <button type="submit" class="btn btn-sm btn-primary">Save review evidence</button>
+            <button type="submit" class="btn btn-sm btn-primary">Save decision</button>
           </div>
         </div>
       </form>
@@ -654,7 +662,7 @@
     </td></tr>
   </tbody>
   {% else %}
-  <tbody><tr><td colspan="{{ 17 if can_manage else 16 }}" class="text-muted p-3">No saved rows match this filter. Source coverage and measure definitions still require verification.</td></tr></tbody>
+  <tbody><tr><td colspan="{{ 8 if can_manage else 7 }}" class="text-muted p-3">No records match these filters. Change the status or finding above.</td></tr></tbody>
   {% endfor %}
   </table>
   </div>
@@ -664,7 +672,7 @@
   {{ record_pages('bottom') }}
 
   <details class="card mt-4 mb-3">
-    <summary class="card-header" id="extract-details">Extract details and calculation rules</summary>
+    <summary class="card-header" id="extract-details">About this saved extract</summary>
     <div class="card-body">
       <p class="small">{{ extract.source }} &middot; Captured {{ extract.captured_at | utcfmt('uk-datetime') }} &middot; {{ extract.row_count }} rows &middot; {{ extract.summary.order_count }} orders &middot; {{ extract.summary.release_count }} releases</p>
       <p class="small"><strong>Extract period:</strong>
@@ -679,7 +687,7 @@
       </p>
       <p class="small text-muted">Product categories are current review labels, not historical assignments or counting rules.</p>
       <details class="small">
-        <summary>Provenance and content hash</summary>
+        <summary>Technical capture details</summary>
         <dl class="row mt-2 mb-0">
           {% for key, value in extract.source_settings.items() if key not in ('company_scope', 'order_date_from', 'order_date_to') %}
           <dt class="col-sm-3">{{ key }}</dt><dd class="col-sm-9 text-break">{{ value }}</dd>
@@ -690,7 +698,10 @@
       </details>
     </div>
   </details>
-  {% include "forecasting/_extract_notes.html" %}
+  <details class="card mt-3">
+    <summary class="card-header">Business notes</summary>
+    <div class="card-body">{% include "forecasting/_extract_notes.html" %}</div>
+  </details>
 
   {% if can_delete %}
   <details class="border rounded p-3 mt-4" id="extract-delete">
@@ -706,15 +717,12 @@
       <button type="submit" class="btn btn-sm btn-danger">Delete entire saved extract</button>
     </form>
   </details>
-  {% elif can_manage %}
-  <p class="small text-muted mt-4">This extract cannot be deleted because it has evidence, model experiments, adjustments or a derived extract.</p>
   {% endif %}
 
   <section class="card mt-4" aria-labelledby="next-workflow">
     <div class="card-body">
-      <h2 class="h5" id="next-workflow">Next: explore intake</h2>
-      <p class="small text-muted">Continue with this saved extract and check its coverage before analysing weekly intake. You can return to the review at any time. Planned adjustments only apply to a separately created adjusted extract.</p>
-      <a class="btn btn-primary" href="{{ url_for('forecasting.eda', extract_id=extract.id) }}">Explore intake</a>
+      <h2 class="h5" id="next-workflow">3. Explore intake</h2>
+      <a class="btn btn-primary" href="{{ url_for('forecasting.eda', extract_id=extract.id) }}">Continue to intake analysis</a>
     </div>
   </section>
 </div>

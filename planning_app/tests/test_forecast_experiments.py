@@ -118,9 +118,10 @@ def test_tuning_run_is_separate_from_comparisons_and_respects_permissions(
     login(client, viewer_user.email, "Viewer!Pass1234")
     html = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}").get_data(as_text=True)
     assert "December development forecasts" in html
-    assert "No legacy shutdown flags were configured" in html
+    assert "No legacy shutdown dates configured" in html
     assert "19.00%" in html and "123.00" in html and "did not converge" in html
-    assert "not an untouched final holdout" in html
+    assert "Compare model inputs and settings on saved data." in html
+    assert "not an untouched final holdout" not in html
     assert 'aria-current="page">Model research' in html
     comparison = client.get(f"/ai-tools/workflow/experiments?extract_id={extract.id}")
     assert b"No saved comparison for this extract" in comparison.data
@@ -179,7 +180,8 @@ def test_run_is_recorded_once_across_requests_and_completion_is_viewable(
     result = client.get(f"/ai-tools/workflow/experiments?extract_id={extract.id}&run_id={run.id}")
     assert result.status_code == 200
     html = result.get_data(as_text=True)
-    assert "Development evidence only" in html
+    assert "Run a comparison, select a method and review its next-week errors." in html
+    assert "Development evidence only" not in html
     assert f"Run {run.id} — {run.requested_at.strftime('%d/%m/%Y %H:%M:%S')} UTC — completed" in html
     assert "23.33%" in html
     assert "03/01/2022" in html
@@ -417,7 +419,9 @@ def test_business_event_permissions_validation_and_version_history(db_session, c
                                          customer_id="C1", customer_name="Test customer", customer_group="E1")])
     db_session.commit()
     login(client, viewer_user.email, "Viewer!Pass1234")
-    assert client.get("/ai-tools/business-events").status_code == 200
+    viewer_page = client.get("/ai-tools/business-events")
+    assert viewer_page.status_code == 200
+    assert b'id="event-form"' not in viewer_page.data
     assert client.post("/ai-tools/business-events/save", data={}).status_code == 403
     client.get("/auth/logout")
     login(client, planner_user.email, "Planner!Pass1234")
@@ -427,7 +431,12 @@ def test_business_event_permissions_validation_and_version_history(db_session, c
     invalid = client.post("/ai-tools/business-events/save", data={**values, "planning_group_key": "E1"}, follow_redirects=True)
     assert b"Choose an existing customer or customer group" in invalid.data
     invalid = client.post("/ai-tools/business-events/save", data={**values, "end_date": "2025-02-01"}, follow_redirects=True)
+    assert invalid.status_code == 400
     assert b"start date must not be after" in invalid.data
+    assert b'id="event-form" open' in invalid.data
+    assert b'value="Campaign"' in invalid.data
+    assert b'value="2025-02-01"' in invalid.data
+    assert f'value="{group.id}" selected'.encode() in invalid.data
     client.post("/ai-tools/business-events/save", data=values)
     original = ForecastBusinessEvent.query.one()
     assert original.scope_label == group.name and original.created_by_id == planner_user.id
@@ -438,7 +447,11 @@ def test_business_event_permissions_validation_and_version_history(db_session, c
     assert b"already been replaced or retired" in client.post(
         f"/ai-tools/business-events/{original.id}/retire", follow_redirects=True,
     ).data
-    assert b"Revised" in client.get("/ai-tools/business-events").data
+    page = client.get("/ai-tools/business-events").data
+    active, history = page.split(b'id="event-history"', 1)
+    assert b"Revised" in active and b"Campaign" not in active
+    assert b"Campaign" in history and b"Replaced" in history
+    assert b"Confirm retirement" in active and b"Confirm retirement" not in history
     client.post(f"/ai-tools/business-events/{revised.id}/retire")
     assert ForecastBusinessEvent.query.filter_by(retired_at=None).count() == 0
 
@@ -478,7 +491,8 @@ def test_event_snapshot_survives_calendar_changes_and_reaches_worker(
     assert seen == {"events": tuple(captured), "event_types": frozenset({"shutdown"})}
     page = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}")
     assert page.status_code == 200 and b"Synthetic shutdown" in page.data
-    assert b"Retrospective calendar snapshot" in page.data
+    assert b"Open the saved event snapshot" in page.data
+    assert b"Retrospective calendar snapshot" not in page.data
 
 
 def test_business_event_migration_round_trip():
@@ -640,7 +654,7 @@ def test_customer_rolling_experiment_preflight_worker_and_saved_rendering(
     assert html.status_code == 200
     for text in (
         b"Customer forecasting: top five plus remainder", b"Top five + remainder (sum)",
-        b"Baseline reconciliation", b"Saved customer origin-target predictions", b"not an assumed 80%",
+        b"Baseline reconciliation", b"Saved customer origin-target predictions", b"The remainder includes unselected",
         b"customer:C5", b"Next forecast components",
     ):
         assert text in html.data
@@ -747,7 +761,7 @@ def test_clean_workflow_runs_and_revises_customer_and_group_total_comparisons(
     page = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}").get_data(as_text=True)
     assert 'id="advanced-modelling" class="border rounded p-3 mb-3">' in page
     assert 'value="12" required' in page and 'name="models" value="gradient_boosting_lag1" checked' in page
-    assert "one-week <strong>lag</strong>" in page and "Winter, 12-01, 02-29" in page
+    assert "Lag 1 uses the latest weekly value" in page and "Winter, 12-01, 02-29" in page
     assert 'id="customer_limit" name="customer_limit" min="0" max="100" value="10"' in page
     settings = aggregate_configuration().as_dict()
     values = {

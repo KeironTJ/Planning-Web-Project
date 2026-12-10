@@ -1,7 +1,9 @@
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
-from app.forecasting.forecast_monitoring import _paired_wape_interval, build_forecast_monitoring
+from app.forecasting.forecast_monitoring import (
+    _paired_wape_interval, build_forecast_monitoring, monitoring_focus,
+)
 from app.forecasting.models import (
     ForecastBusinessEvent, ForecastDataExtract, ForecastDataRecord, ForecastIssuedPrediction,
 )
@@ -262,9 +264,14 @@ def test_monitoring_uses_latest_issue_and_scores_only_usable_complete_actuals(
     assert "Manually recorded forecasts by method" in html
     assert "Paired prospective comparison" not in html
     assert "Lead days" in html
-    assert '<td class="text-end">29</td>' in html
+    assert "Lead days: 29" in html
     assert "90,000.00" not in html
     assert extract.content_hash in html
+    focus = monitoring_focus(build_forecast_monitoring(extract), None, None)
+    assert focus["counts"] == {"scored": 4, "pending": 2, "excluded": 1}
+    assert next(row for row in focus["chart"] if row["method"] == "Flagged")["actual"] is None
+    assert next(row for row in focus["chart"] if row["method"] == "Partial")["error"] is None
+    assert 'id="monitoring-error-chart"' in html
 
 
 def test_monitoring_does_not_score_extract_without_required_gbp_fields(
@@ -339,3 +346,51 @@ def test_cohort_monitoring_scores_each_lead_and_recorded_shutdown_zeros(
     assert "7 (primary)" in html
     assert "1/2 (50.0%)" in html
     assert "recorded shutdown with no releases" in html
+    focus = monitoring_focus(monitoring, None, None)
+    assert focus["lead"] == 7
+    assert {row["issue_lead_days"] for row in focus["entries"]} == {7}
+    assert next(row for row in focus["chart"] if row["week"] == "2026-12-28")["actual"] == 0
+    other_lead = client.get(
+        f"/ai-tools/forecasts/monitoring?actual_extract_id={extract.id}&group=P1-GBP-weekly-v1&lead=14",
+    )
+    assert other_lead.status_code == 200
+    other_html = other_lead.get_data(as_text=True)
+    assert "80,000.00" in other_html
+    assert "95,000.00" not in other_html
+    assert "Paired prospective comparison" not in other_html
+    for query in ("group=unknown", "group=P1-GBP-weekly-v1&lead=bad", "group=P1-GBP-weekly-v1&lead=999"):
+        assert client.get(
+            f"/ai-tools/forecasts/monitoring?actual_extract_id={extract.id}&{query}",
+        ).status_code == 400
+
+
+def test_monitoring_defaults_to_operational_group_and_keeps_manual_forecasts_separate(
+    db_session, client, viewer_user,
+):
+    extract = actual_extract(db_session)
+    for group in ("P1-GBP-weekly-v1", "Weekly forecast", None):
+        db_session.add(ForecastIssuedPrediction(
+            extract_id=extract.id, extract_hash=extract.content_hash, cohort=group,
+            method="Baseline", target_week_start=date(2027, 2, 1),
+            forecast_gbp=Decimal("1000"),
+            issued_at=datetime(2027, 1, 25, tzinfo=timezone.utc),
+        ))
+    db_session.commit()
+    monitoring = build_forecast_monitoring(extract)
+    focus = monitoring_focus(monitoring, None, None)
+    assert focus["group"] == "Weekly forecast"
+    assert len(focus["entries"]) == 1
+    assert focus["counts"] == {"scored": 0, "pending": 1, "excluded": 0}
+    manual = monitoring_focus(monitoring, "", None)
+    assert len(manual["entries"]) == 1
+    assert manual["entries"][0]["cohort"] is None
+    assert manual["leads"] == []
+
+    login(client, viewer_user.email, "Viewer!Pass1234")
+    html = client.get(
+        f"/ai-tools/forecasts/monitoring?actual_extract_id={extract.id}",
+    ).get_data(as_text=True)
+    assert 'value="Weekly forecast" selected' in html
+    assert "Awaiting completed actuals" in html
+    assert 'id="monitoring-error-chart"' not in html
+    assert "Manually recorded forecasts by method" not in html

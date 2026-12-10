@@ -66,6 +66,6 @@
 <p><a href="{{ url_for('forecasting.data_extract', extract_id=extract.id, scope='all', release=anchor_id, _anchor='saved-records') }}">Open this release in Data Review</a></p>
 {% endif %}
 <details class="card mt-3"><summary class="card-header">Grouping details</summary><div class="card-body small text-muted">
-  Counts include all review outcomes. Incomplete or conflicting main observations are grouped separately, not treated as routine zero or negative values. These groups do not accept, change or approve saved values.
+  Counts include all review outcomes. Incomplete or conflicting main observations have separate groups. Open a release in Data Review to record a decision.
 </div></details>
 {% endblock %}

@@ -1,26 +1,39 @@
 {% extends "forecasting/_base.html" %}
 {% block title %}{{ title }}{% endblock %}
 {% block tool_page_header %}
-<div class="d-flex justify-content-between flex-wrap align-items-center gap-2 pt-2 pb-1 mb-3 border-bottom">
-  <h1 class="h3 mb-0">{{ title }}</h1>
-</div>
+<header class="ai-page-header">
+  <h1 class="h3 mb-1">{{ title }}</h1>
+  <p class="text-muted mb-0">Compare weekly intake across years, then open a week to review its releases.</p>
+</header>
 {% endblock %}
 {% block content %}
 <div class="container-fluid pb-4">
-  {% include "forecasting/_analysis_nav.html" %}
-  <p class="small text-muted">Select a year and week to investigate. An unusual value is not necessarily a data error.</p>
   {% if profile is none %}
-  <div class="alert alert-warning">Distribution analysis is unavailable because this saved extract does not contain all required weekly GBP fields, including the void flag. Choose a compatible saved extract; live values are never used to fill the gap.</div>
+  <div class="alert alert-warning" role="alert">This extract is missing required weekly GBP fields, including the void flag. Choose a newer saved extract.</div>
   {% elif not profile.weeks %}
   <div class="alert alert-warning">No financial weeks are available in this saved extract.</div>
   {% else %}
+  <section class="card mb-3 ai-year-bar" aria-label="Year selection">
+    <div class="card-body py-2">
+      <div class="d-flex flex-wrap align-items-center gap-2">
+        <span class="small fw-semibold ai-year-bar-label">Financial year</span>
+        <nav class="d-flex flex-wrap gap-1" aria-label="Financial year">
+          {% for year in year_distributions | sort(reverse=true) %}
+          <a class="btn btn-sm {{ 'btn-primary' if year == selected_year else 'btn-outline-secondary' }}"
+             href="{{ url_for('forecasting.weekly_distribution', extract_id=extract.id, year=year) }}"{% if year == selected_year %} aria-current="true"{% endif %}>SOI {{ year }}</a>
+          {% endfor %}
+        </nav>
+      </div>
+      <p class="small mb-0 mt-2">Showing <strong>SOI {{ selected_year }}</strong>. Select another year to update the chart and weeks to investigate.</p>
+    </div>
+  </section>
   <section class="card mb-3" aria-labelledby="year-overview-heading">
     <div class="card-body">
       <h2 class="h5" id="year-overview-heading">Compare financial years</h2>
-      <p class="small text-muted">Outlier candidates use each year's own completed, unflagged weeks; at least four are required. Flags, unavailable and partial weeks are separate coverage measures and may overlap. Select a year for details below.</p>
+      <p class="small text-muted">Select a year to see its weekly values and weeks to investigate.</p>
       <div class="table-responsive">
         <table class="table table-sm align-middle">
-          <thead><tr><th scope="col">Financial year</th><th scope="col" class="text-end">Unflagged observed weeks</th><th scope="col" class="text-end">Outlier candidates</th><th scope="col" class="text-end">Quality-flagged weeks</th><th scope="col" class="text-end">Unavailable weeks</th><th scope="col" class="text-end">Partial weeks</th></tr></thead>
+          <thead><tr><th scope="col">Financial year</th><th scope="col" class="text-end">Unflagged weeks</th><th scope="col" class="text-end">Unusual values</th><th scope="col" class="text-end">Data-quality flags</th><th scope="col" class="text-end">Unavailable</th><th scope="col" class="text-end">Partial</th></tr></thead>
           <tbody>{% for year, summary in year_distributions | dictsort(reverse=true) %}
             {% set unflagged_count = summary.unflagged_statistics.count if summary.unflagged_statistics else 0 %}
             <tr{% if year == selected_year %} class="table-active"{% endif %}>
@@ -36,93 +49,110 @@
       </div>
     </div>
   </section>
-  <h2 class="h5" id="selected-year">{{ calendar }} details</h2>
+  <h2 class="h5 mb-3" id="selected-year">{{ calendar }}</h2>
+  <div class="row row-cols-2 row-cols-lg-4 g-2 mb-3 ai-distribution-metrics">
+    <div class="col"><div class="card h-100"><div class="card-body py-2"><div class="small text-muted">Completed weeks</div><div class="fs-4 fw-semibold">{{ distribution.completed_weeks }}</div></div></div></div>
+    <div class="col"><div class="card h-100"><div class="card-body py-2"><div class="small text-muted">Unusual values</div><div class="fs-4 fw-semibold">{{ distribution.outlier_weeks | length if distribution.unflagged_statistics and distribution.unflagged_statistics.count >= 4 else '—' }}</div></div></div></div>
+    <div class="col"><div class="card h-100"><div class="card-body py-2"><div class="small text-muted">Data-quality flags</div><div class="fs-4 fw-semibold">{{ distribution.quality_flagged_weeks | length }}</div></div></div></div>
+    <div class="col"><div class="card h-100"><div class="card-body py-2"><div class="small text-muted">Unavailable weeks</div><div class="fs-4 fw-semibold">{{ distribution.missing_weeks | length }}</div></div></div></div>
+  </div>
   <div class="row g-3 mb-3">
-    <div class="col-12 col-xl-7">
-      <section class="card h-100" aria-labelledby="distribution-chart-heading">
+    <div class="col-12">
+      <section class="card" aria-labelledby="distribution-chart-heading">
         <div class="card-body">
-          <h2 class="h5" id="distribution-chart-heading">Weekly net GBP distribution</h2>
+          <h2 class="h5" id="distribution-chart-heading">Weekly net GBP by financial week</h2>
+          <p class="small text-muted">Each point is one week. Select a point to inspect its releases. Weeks without an observed value are left blank.</p>
           {% if chart_points %}
-          <svg class="w-100 d-block" viewBox="0 0 640 224" role="img" aria-labelledby="distribution-chart-title distribution-chart-desc">
-            <title id="distribution-chart-title">Sorted completed-week net GBP values</title>
-            <desc id="distribution-chart-desc">Each point is a completed week sorted by net GBP. Statistical outlier candidates are marked; exception weeks are outlined. Missing and partial weeks are not plotted.</desc>
-            <g fill="currentColor" font-size="10">
-              <path d="M76 36H612M76 104H612M76 172H612" stroke="currentColor" opacity=".18"/>
-              <text x="68" y="39" text-anchor="end">{{ '{:,.0f}'.format(chart_max) }}</text>
-              <text x="68" y="107" text-anchor="end">{{ '{:,.0f}'.format(chart_midpoint) }}</text>
-              <text x="68" y="175" text-anchor="end">{{ '{:,.0f}'.format(chart_min) }}</text>
-              <text x="76" y="198">Lower weekly GBP</text>
-              <text x="612" y="198" text-anchor="end">Higher weekly GBP</text>
+          <svg class="w-100 d-block ai-distribution-chart" viewBox="0 0 680 270" role="img" aria-labelledby="distribution-chart-title distribution-chart-desc">
+            <title id="distribution-chart-title">Weekly net GBP by financial week for {{ calendar }}</title>
+            <desc id="distribution-chart-desc">Financial week is shown horizontally and net GBP vertically. Where enough unflagged weeks are available, the shaded band shows the unusual-value limits. Select a point to investigate that week.</desc>
+            <g fill="currentColor" font-size="11">
+              <path d="M72 42H648M72 130H648M72 218H648" stroke="currentColor" opacity=".18"/>
+              <text x="64" y="46" text-anchor="end">{{ '{:,.0f}'.format(chart_max) }}</text>
+              <text x="64" y="134" text-anchor="end">{{ '{:,.0f}'.format(chart_midpoint) }}</text>
+              <text x="64" y="222" text-anchor="end">{{ '{:,.0f}'.format(chart_min) }}</text>
+              <text transform="translate(18 130) rotate(-90)" text-anchor="middle">Net GBP</text>
+              <text x="72" y="246">Financial week</text>
+              {% for week in chart_ticks %}
+              <path d="M{{ 72 + ((week - 1) / (max_week_number - 1 if max_week_number > 1 else 1)) * 576 }} 218V223" stroke="currentColor" opacity=".55"/>
+              <text x="{{ 72 + ((week - 1) / (max_week_number - 1 if max_week_number > 1 else 1)) * 576 }}" y="238" text-anchor="middle">{{ week }}</text>
+              {% endfor %}
             </g>
+            {% if lower_fence_y is not none and upper_fence_y is not none %}
+            <rect x="72" y="{{ upper_fence_y }}" width="576" height="{{ lower_fence_y - upper_fence_y }}" class="text-primary" fill="currentColor" opacity=".08"/>
+            <path d="M72 {{ upper_fence_y }}H648M72 {{ lower_fence_y }}H648" stroke="currentColor" stroke-dasharray="3 4" opacity=".45"/>
+            {% endif %}
             {% if median_y is not none %}
-            <path d="M76 {{ median_y }}H612" stroke="currentColor" stroke-dasharray="4 3" opacity=".7"/>
-            <text x="608" y="{{ median_y - 4 }}" fill="currentColor" font-size="10" text-anchor="end">Unflagged median</text>
+            <path d="M72 {{ median_y }}H648" stroke="currentColor" stroke-dasharray="6 4" opacity=".7"/>
+            <text x="644" y="{{ median_y - 5 }}" fill="currentColor" font-size="10" text-anchor="end">Unflagged median</text>
             {% endif %}
             {% for point in chart_points %}
             <a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=point.week, year=selected_year, scope='excluded' if point.quality_flagged else 'included') }}" aria-label="Investigate {{ calendar }} week {{ point.week }}">
-            <circle cx="{{ point.x }}" cy="{{ point.y }}" r="4"
+            <circle cx="{{ point.x }}" cy="{{ point.y }}" r="5"
                     class="{{ 'text-danger' if point.quality_flagged else ('text-warning' if point.outlier else 'text-primary') }}"
                     fill="{{ 'none' if point.quality_flagged else 'currentColor' }}"
                     stroke="{{ 'currentColor' if point.quality_flagged else 'none' }}">
-              <title>Week {{ point.week }}: {{ '{:,.2f}'.format(point.value) }} GBP{% if point.outlier %}; IQR outlier candidate{% endif %}{% if point.quality_flagged %}; data-quality exception{% endif %}</title>
+              <title>Week {{ point.week }}: {{ '{:,.2f}'.format(point.value) }} GBP{% if point.outlier %}; unusual value{% endif %}{% if point.quality_flagged %}; data-quality flag{% endif %}</title>
             </circle>
             </a>
             {% endfor %}
           </svg>
-          <div class="d-flex flex-wrap gap-3 small" aria-label="Chart legend">
-            <span><span class="text-primary" aria-hidden="true">●</span> Unflagged week</span>
-            <span><span class="text-warning" aria-hidden="true">●</span> Statistical outlier candidate</span>
-            <span><span class="text-danger" aria-hidden="true">◯</span> Data-quality flagged week</span>
-          </div>
           {% else %}
           <p class="mb-0">No completed observed net GBP weeks to plot.</p>
+          {% endif %}
+          {% if chart_points %}
+          <div class="d-flex flex-wrap gap-3 small mt-2" aria-label="Chart legend">
+            <span><span class="text-primary" aria-hidden="true">●</span> Within range</span>
+            <span><span class="text-warning" aria-hidden="true">●</span> Unusual value</span>
+            <span><span class="text-danger" aria-hidden="true">◯</span> Data-quality flag</span>
+            {% if lower_fence_y is not none %}
+            <span><span class="ai-distribution-key-band" aria-hidden="true"></span> 1.5× IQR range</span>
+            {% endif %}
+          </div>
           {% endif %}
         </div>
       </section>
     </div>
-    <div class="col-12 col-xl-5">
-      <section class="card h-100" aria-labelledby="unusual-weeks-heading">
+    <div class="col-12">
+      <section class="card" aria-labelledby="unusual-weeks-heading">
         <div class="card-body">
           <h2 class="h5" id="unusual-weeks-heading">Weeks to investigate</h2>
           {% if distribution.outlier_weeks %}
-          <p><strong>Statistical outlier candidate:</strong>
-            week{{ 's' if distribution.outlier_weeks | length != 1 else '' }}
-            {{ distribution.outlier_weeks | join(', ') }} by the 1.5x IQR rule, calculated from unflagged complete weeks.
-            This is a statistical signal, not a data-quality failure; it remains in the extract.
-          </p>
-          <p>{% for number in distribution.outlier_weeks %}<a class="btn btn-sm btn-outline-primary me-1" href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=number, year=selected_year, scope='included') }}">Investigate week {{ number }}</a>{% endfor %}</p>
+          <h3 class="h6">Unusual values</h3>
+          <ul class="list-inline mb-3">
+            {% for week in distribution.chart_weeks if week.number in distribution.outlier_weeks %}
+            <li class="list-inline-item mb-2"><a class="btn btn-sm btn-outline-warning" href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=selected_year, scope='included') }}">Week {{ week.number }} · {{ '{:,.2f}'.format(week.net_gbp) }} GBP</a></li>
+            {% endfor %}
+          </ul>
           {% elif not distribution.unflagged_statistics or distribution.unflagged_statistics.count < 4 %}
-          <p>Not enough unflagged completed weeks to identify IQR outlier candidates; at least four are required.</p>
+          <p>At least four unflagged weeks are needed to identify unusual values.</p>
           {% else %}
-          <p>No IQR outlier candidates were found among unflagged complete weeks.</p>
+          <p>No unusual values found in the unflagged completed weeks.</p>
           {% endif %}
           {% if distribution.quality_flagged_weeks %}
-          <p class="mb-2"><strong>Data-quality flags:</strong> exception weeks are reported separately and are not classified as statistical outliers by that rule.</p>
-          <ul class="mb-0">
+          <h3 class="h6">Data-quality flags</h3>
+          <ul class="list-inline mb-0">
             {% for week in distribution.quality_flagged_weeks %}
-            <li>
-              Week {{ week.number }}: {{ week.exceptions }} exception{{ 's' if week.exceptions != 1 else '' }};
-              retained net GBP
-              {{ '{:,.2f}'.format(week.net_gbp) if week.net_gbp is not none else 'unavailable' }}.
-              The total may be incomplete because affected releases are excluded.
-              <a href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=selected_year, scope='excluded') }}">Investigate week {{ week.number }}</a>
+            <li class="list-inline-item mb-2">
+              <a class="btn btn-sm btn-outline-danger" href="{{ url_for('forecasting.investigate_week', extract_id=extract.id, week_number=week.number, year=selected_year, scope='excluded') }}">
+                Week {{ week.number }} · {{ week.exceptions }} exception{{ 's' if week.exceptions != 1 else '' }}
+              </a>
             </li>
             {% endfor %}
           </ul>
           {% else %}
-          <p class="mb-0">No data-quality exception weeks in the completed period.</p>
+          <p class="mb-0">No data-quality flags in the completed weeks.</p>
           {% endif %}
         </div>
       </section>
     </div>
   </div>
 
-  <details class="card mb-3" open>
-    <summary class="card-header fw-semibold" id="distribution-summary-heading">Impact of exclusions</summary>
+  <details class="card mb-3">
+    <summary class="card-header fw-semibold" id="distribution-summary-heading">Compare impact of exclusions</summary>
     <div class="card-body">
       <p class="text-muted">
-        The clean reference excludes weeks with data-quality exceptions but keeps statistical outliers.
-        Sensitivity rows remove week types independently and together; they do not alter the saved extract.
+        Compare weekly net GBP summaries when unusual values or data-quality flagged weeks are excluded.
       </p>
       <div class="table-responsive">
         <table class="table table-sm table-striped align-middle mb-0">
@@ -161,7 +191,7 @@
         {{ distribution.chart_weeks | length }} with observed net GBP;
         {{ distribution.missing_weeks | length }} unavailable week{{ 's' if distribution.missing_weeks | length != 1 else '' }};
         {{ distribution.partial_weeks | length }} partial week{{ 's' if distribution.partial_weeks | length != 1 else '' }} excluded.
-        Possible shutdown weeks remain observed unless their data are unavailable.
+        Unavailable weeks are not counted as zero. Partial weeks are not included in the chart.
       </p>
     </div>
   </details>
@@ -170,8 +200,7 @@
     <summary class="card-header">Calculation details</summary>
     <div class="card-body small text-muted">
       Captured {{ extract.captured_at | utcfmt('uk-datetime') }} &middot; Analysis rules: {{ rules }}.
-      Only completed weeks with observed GBP are plotted. Partial weeks are excluded; missing weeks are never replaced with zero.
-      Data-quality exception weeks are retained only in the comparisons that include them. Comparisons do not change the saved extract.
+      An unusual value is outside the 1.5× interquartile range calculated from unflagged completed weeks; at least four such weeks are required.
     </div>
   </details>
 </div>

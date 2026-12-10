@@ -29,8 +29,9 @@ from .models import (
 from .weekly_intake import main_release_value, release_order_date
 
 
-RULES_VERSION = "va05-local-v4"
+RULES_VERSION = "va05-local-v6"
 MAX_PAGE_REVIEWS = 100
+RETIRED_REVIEW_RULES = frozenset({"missing_received", "conflicting_received", "missing_uom"})
 RULES = {
     "missing_main": "Release has no main/no-assembly row",
     "conflicting_qty": (
@@ -39,15 +40,12 @@ RULES = {
     "conflicting_value": (
         "Main rows have conflicting non-null GBP release values"
     ),
-    "missing_received": "Missing order-received date",
-    "conflicting_received": "Order has conflicting non-null received dates",
     "missing_ship_by": "Missing required ship-by date",
     "ship_by_before_order": "Required ship-by date precedes order date",
     "missing_qty": "Missing main-row release quantity",
     "nonpositive_qty": "Nonpositive main-row release quantity",
     "missing_value": "Missing main-row GBP release value",
     "nonpositive_value": "Nonpositive main-row GBP release value",
-    "missing_uom": "Missing inventory UOM",
 }
 DECISION_STATUSES = {
     "investigate": "Needs investigation",
@@ -147,6 +145,32 @@ def finding_matches(finding: str):
     )
 
 
+def review_findings(findings: Iterable[str]) -> list[str]:
+    return [finding for finding in findings if finding not in RETIRED_REVIEW_RULES]
+
+
+def has_review_findings():
+    elements = finding_elements()
+    return exists(select(1).select_from(elements).where(
+        elements.c.value.notin_(sorted(RETIRED_REVIEW_RULES)),
+    ))
+
+
+def review_summary(extract: ForecastDataExtract) -> dict:
+    """Project current review checks without rewriting a saved capture."""
+    summary = extract.summary
+    if not RETIRED_REVIEW_RULES.intersection(summary["rules"]):
+        return summary
+    return {
+        **summary,
+        "rules": {key: label for key, label in summary["rules"].items() if key not in RETIRED_REVIEW_RULES},
+        "counts": {key: count for key, count in summary["counts"].items() if key not in RETIRED_REVIEW_RULES},
+        "flagged_rows": ForecastDataRecord.query.filter(
+            ForecastDataRecord.extract_id == extract.id, has_review_findings(),
+        ).count(),
+    }
+
+
 def _serialize(value):
     if isinstance(value, (date, datetime)):
         return value.isoformat()
@@ -174,14 +198,10 @@ def _release_findings(rows: list[dict]) -> list[str]:
 
 def _row_findings(row: dict) -> list[str]:
     findings = []
-    if row["order_received_date"] is None:
-        findings.append("missing_received")
     if row["req_date"] is None:
         findings.append("missing_ship_by")
     elif row["order_date"] and row["req_date"] < row["order_date"]:
         findings.append("ship_by_before_order")
-    if not (row["ium"] or "").strip():
-        findings.append("missing_uom")
     if row["assembly_seq"] in (None, 0):
         for field, missing, nonpositive in (
             ("release_qty", "missing_qty", "nonpositive_qty"),
@@ -211,7 +231,7 @@ def save_va05_extract(
         captured_at=captured_at,
         captured_by_id=user_id,
         source="bskyVA05v1",
-        rules_version=RULES_VERSION if period is None else "va05-local-v5",
+        rules_version=RULES_VERSION,
         row_count=0,
         content_hash="",
         source_settings={
@@ -273,11 +293,6 @@ def save_va05_extract(
         if not selected:
             continue
         order_count += 1
-        received_dates = {
-            row["order_received_date"]
-            for rows, _ in selected for row in rows
-            if row["order_received_date"] is not None
-        }
         for rows, ordered in selected:
             release_count += 1
             common = _release_findings(rows)
@@ -294,8 +309,6 @@ def save_va05_extract(
                         values = {row[field] for row in main}
                         if None in values or len(values) != 1:
                             common.append(rule)
-            if len(received_dates) > 1:
-                common.append("conflicting_received")
             for row in rows:
                 findings = common + _row_findings(row)
                 data = {
@@ -585,7 +598,7 @@ def save_data_decision(
     record = db.session.get(ForecastDataRecord, record_id)
     if record is None:
         raise NotFoundError("The saved data record does not exist.")
-    if not record.has_findings:
+    if not review_findings(record.findings):
         raise ValidationError("This saved record has no findings to review.")
     _lock_extract(record.extract_id, capture_identity)
     decision = _append_data_decision(record.extract_id, record.id, status, rationale, user_id, remember=remember)
@@ -612,7 +625,7 @@ def save_data_decisions(
         select(ForecastDataRecord).where(
             ForecastDataRecord.extract_id == extract_id,
             ForecastDataRecord.id.in_(record_ids),
-            ForecastDataRecord.has_findings.is_(True),
+            has_review_findings(),
         )
     )}
     if records.keys() != record_ids:
@@ -641,7 +654,7 @@ def review_suggestions(extract: ForecastDataExtract, records: list[ForecastDataR
     """Find explicit prior decisions only when the entire captured order is unchanged."""
     targets = [
         record for record in records
-        if record.has_findings and not record.decisions
+        if review_findings(record.findings) and not record.decisions
         and all(record.data.get(key) is not None for key in ("order_num", "order_line", "rel_num"))
     ]
     if not targets:
@@ -806,7 +819,7 @@ def save_finding_reviews(
     """Append a shared outcome to all matching rows in one transaction."""
     rationale = _review_rationale(status, rationale)
     extract = _lock_extract(extract_id, capture_identity)
-    if finding not in extract.summary["rules"]:
+    if finding in RETIRED_REVIEW_RULES or finding not in extract.summary["rules"]:
         db.session.rollback()
         raise ValidationError("Choose one saved finding type.")
     targets = db.session.execute(

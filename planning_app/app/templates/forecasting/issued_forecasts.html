@@ -2,15 +2,12 @@
 {% block title %}{{ title }}{% endblock %}
 {% block tool_page_header %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom pt-2 pb-2 mb-3">
-  <h1 class="h3 mb-0">Issued forecast log</h1>
-  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.dashboard') }}">Weekly forecast</a>
+  <div><h1 class="h3 mb-1">Issued forecast log</h1><p class="text-muted mb-0">Review saved forecasts by source extract and target week.</p></div>
+  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.weekly_forecast') }}">Back to forecast</a>
 </div>
 {% endblock %}
 {% block content %}
 <div class="container-fluid pb-4">
-  <div class="alert alert-warning">
-    This is the issue history. Use <a href="{{ url_for('forecasting.dashboard') }}">Weekly forecast</a> for the normal Monday routine. Entries are timestamped before their target weeks start; issuing does not change planning.
-  </div>
   {% if extracts %}
   <form method="get" class="d-flex flex-wrap align-items-end gap-2 mb-3">
     <div>
@@ -65,7 +62,7 @@
   </div></details>
   {% if can_manage %}
   <details class="card mb-3"><summary class="card-header">Record a forecast manually</summary><div class="card-body">
-    <p class="small text-muted">Each entry is retained as entered. A correction or later re-issue creates another timestamped record; it does not overwrite the earlier value. Manual entries are monitored per method but are not part of the frozen cohort's paired comparison.</p>
+    <p class="small text-muted">Enter a method, future Monday and weekly net GBP value. Corrections create a new timestamped entry. Manual forecasts are monitored separately by method.</p>
     <form method="post" action="{{ url_for('forecasting.issued_forecast_add', extract_id=extract.id) }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">

@@ -43,12 +43,40 @@ homepage lists five steps:
    weeks with no releases count as zero; the models forecast zero for them.
 4. **Forecast.** Select **Compare models** to fit three core models on every
    completed week except the last 12, and score them on those 12 weeks
-   (MAE, RMSE, WAPE, bias, skill versus baseline, MAPE and weeks within 10%).
-   Promotion variants are shown separately. Then select **Issue forecast**:
+   (MAE, RMSE, WAPE, 4-week total WAPE, bias, skill versus baseline, MAPE and
+   weeks within 10%). Headline cards summarise the lowest-MAE model; collapsed
+   sections show 4-week total WAPE with a relative-error bar per model, each
+   model's weekly error, and the run design, data and events used. Promotion
+   variants are shown separately. Then select **Issue forecast**:
    each model is refitted on every completed week and the 12 weeks from next
-   Monday are saved under the cohort `Weekly forecast`.
+   Monday are saved under the cohort `Weekly forecast`. A collapsed likely
+   range adds ± the 80th-percentile absolute hold-out error (shutdown weeks
+   excluded), with a hit rate that checks each hold-out week against a range
+   built from the other weeks only.
 5. **Monitoring.** Scores issued values against completed actual weeks, per
    model and issue lead.
+
+### Page presentation
+
+AI Tools pages use consistent headings, navigation cards, tables and responsive
+charts. On-page copy focuses on actions, short instructions and factual status
+messages. Metric definitions and saved run settings are available in expandable
+sections; project reasoning and methodological limitations belong in these docs,
+not in page-level disclaimers. Data errors, excluded weeks, permissions and
+unavailable features remain explicit.
+
+Review data starts with **Not reviewed** records. Use the dedicated **Filters**
+section, open a row with **Review**, then save an outcome and reason. Select
+rows to save a shared decision, or use **Use previous decision** after reading
+the earlier evidence. Saving updates review status; source changes still use
+the separate adjusted-extract workflow. Customer, product and assembly context
+is inside each row. Finding totals, business notes and technical capture details
+are expandable rather than part of the main review controls.
+
+Current reviews no longer check missing or conflicting order-received dates,
+or missing UOM. New captures and adjusted extracts use `va05-local-v6`;
+older snapshots, findings, hashes and evidence remain unchanged. Their review
+pages, counts and worklists show only the remaining checks.
 
 The models are in `app/forecasting/model_comparison.py`:
 
@@ -79,6 +107,16 @@ real weeks complete.
 Earlier research tools (Model research, the frozen `P1-GBP-weekly-v1`
 cohort and its issued history, and Product categories) are under **Archive**.
 Their issued entries are retained and still appear in monitoring.
+
+Monitoring opens on **Weekly forecast** when available. Choose a forecast group,
+lead time and actuals extract in **Focus**. Status cards count forecast entries
+(each method separately). The two charts compare issued forecasts with actuals
+and show signed weekly errors; method checkboxes change the charts without a
+reload. Missing or excluded actuals remain gaps, not zeroes. Use the status
+filter in **Weekly records** to find entries needing data review. Accuracy
+scores, the archived primary-lead comparison and source evidence are expandable.
+Manual forecasts remain separate and use their latest entry per method/week
+with varying leads.
 
 Monitoring does not score incomplete, missing or quality-flagged weeks. The
 paired comparison interval applies only to the archived cohort's `Combined`
@@ -308,12 +346,15 @@ included releases with weekly GBP and GBP per order. An order is counted once
 per week, and can appear in more than one week; the average is weekly value
 per active included order, not necessarily total order value. Completed weeks
 with quality exceptions are marked, while partial and unavailable weeks are
-omitted. Customer concentration shows the weekly top five assigned IDs as a
+omitted. Each dimension in the mix table expands to its ranked breakdown. The
+Customer breakdown also charts the weekly top five assigned IDs as a
 share of all net GBP, including unassigned amounts. Leaders can change each
 week; non-positive totals have no share and credit-driven shares outside
 0–100% appear only in the accompanying table.
 **Distribution and unusual weeks** compares coverage and outlier counts across
-available financial years. Select a year to inspect its distribution and
+available financial years. Use the financial-year buttons above the comparison
+table to switch years; the selected year is highlighted and the selector stays
+visible while scrolling on desktop. Select a year to inspect its distribution and
 sensitivity; its IQR threshold is calculated from that year's completed,
 unflagged weeks, requiring at least four observations. It uses the same
 saved-extract EDA calculations as `--eda`: it plots completed observed weeks, marks
@@ -344,23 +385,35 @@ the current extract's weekly flag. The saved observations and CLI totals remain
 unchanged. An explained statistical spike likewise remains recorded; do not
 automatically split or remove it.
 
-**Time patterns and lags** shows completed weekly values by financial year on
-a common scale, with gaps, quality flags and configured possible shutdowns
-visible. Its heatmap indexes completed, unflagged weekly GBP to the median of
+**Time patterns and lags** compares financial years on a single seasonal chart.
+Its heatmap indexes completed, unflagged weekly GBP to the median of
 the whole available year. Partial, missing and flagged weeks are marked
 separately, and a non-positive median cannot be indexed. The retrospective
 median is descriptive, not an input available at a historical forecast cutoff.
-The heatmap and legend use matching colour bands in both themes; eligible cells
-also show their percentages without relying on colour alone.
+The seasonal line chart overlays financial years on a continuous week axis.
+Toggle years and switch between net GBP and percentage of each year's median
+without reloading. Its typical-profile overlay updates to the median and middle
+50% range for the selected years; only complete, unflagged weeks contribute.
+Missing and partial weeks leave gaps. Quality-flagged
+totals appear as hollow points in GBP mode and are excluded from the indexed
+view. The compact heatmap underneath shows every financial week in a single
+row per year. Hover or focus a cell for its value, or select it to investigate;
+indexed percentages are also available to screen readers.
+Use the year buttons in **Weekly values and coverage** to see exact dates,
+amounts and coverage status for the selected year.
 Week 53 does not exist in every year; configured shutdowns are not a complete
 historical calendar. Select a week to investigate its releases and record an explanation.
-The lag table excludes partial, unavailable and quality-flagged weeks and pairs
-observations by exact calendar distance, including across year boundaries.
-Its outlier sensitivity uses retrospective per-year IQR candidates; neither
-view changes the saved extract.
+The 52-week lag profile compares correlations and pair counts with and without
+unusual weeks. Both views exclude partial, unavailable and quality-flagged weeks
+and pair observations by exact calendar distance, including across year
+boundaries. Hover over a lag to see its value and pair count. The profile's
+52-week lag is an exact 364-day offset; the year benchmark below matches the
+financial week number. Outlier sensitivity uses retrospective per-year IQR
+candidates; neither view changes the saved extract.
 
-The same-financial-week-last-year benchmark compares with previous week on
-identical eligible targets. It matches financial week numbers, not a fixed
+The benchmark highlights the lower mean absolute error, if there is one, and
+compares the same financial week last year with the previous week on identical
+eligible targets. It matches financial week numbers, not a fixed
 52-week offset; week 53 has no counterpart in a 52-week year. Both methods
 require complete, observed, unflagged target and predictor weeks. Scores are
 development evidence from the current capture, not historical as-of or holdout
@@ -422,7 +475,7 @@ evidence from one capture, not a held-out evaluation or production forecast.
 
 ### Customer changes and shutdown coverage
 
-Open **Customer changes and coverage** from Tune models or the intake analysis
+Open **Customer changes** from Tune models or the Explore intake tabs
 navigation. Select two disjoint sets of captured customer IDs, labels, review
 dates and two user-supplied effective change dates. This is a descriptive
 investigation of possible demand-level changes, not customer/group forecasting
@@ -633,9 +686,12 @@ is a retrospective feature comparison, not tuned historical holdout evidence.
 
 Open **Business events** from Tune models to record shutdowns and promotions
 with inclusive dates and a company-wide, customer, Planning group or Epicor
-group scope. Scope choices come from current local sales orders and Planning
-groups, not historical group membership. Edits replace an event with a new
-version; retired versions remain visible. Record an evidenced known-from date
+group scope. Open **Add business event** and choose **Applies to** to show the
+matching customer or group field. Scope choices come from current local sales
+orders and Planning groups, not historical group membership. The active list
+includes past events still available to forecast runs. Edits replace an event
+with a new version; replaced and retired events are in **Event history**.
+Record an evidenced known-from date
 where available; entry timestamps and user-entered known-from dates do not
 prove that a past forecast had that information.
 
@@ -833,11 +889,11 @@ These checks do not change saved extracts or their findings.
    whole finding. The breakdown also shows the latest review outcome
    counts for each group across all pages; select a count to filter the
    rows by that outcome. The saved-records table has one set of column
-   headings; scroll horizontally using the bars above or below the table.
-   The order key remains visible while scrolling sideways. Expand a row to
+   headings; smaller screens have a horizontally scrolling table.
+   The order key remains visible while scrolling sideways. Use **Review** to
    see its record context and full findings alongside review evidence.
    Planning adjustments are grouped separately below them.
-   Choose 25, 50 or 100 rows per page and use the numbered page links to
+   Choose 25, 50 or 100 rows per page and use **Previous** and **Next** to
    navigate; changing filters or page size returns to the first page.
    Managers can download CSV worklists for **Not reviewed**, **Needs
    investigation**, and **Source correction required**. The links at the
@@ -863,10 +919,10 @@ These checks do not change saved extracts or their findings.
    multiple rows on the current page, then choose **Save drafted reviews**.
    The batch saves together without reloading. Save drafts before changing
    filters or moving to another page.
-   To give selected rows the same outcome, use **Review selected rows on this
-   page**, tick rows with findings, enter shared evidence and confirm. **Select
-   all rows on this page** also selects rows without findings; deselect those
-   before submitting a review. Selection is limited to the current page; existing outcomes
+   To give selected rows the same outcome, tick rows with findings, enter an
+   outcome and reason in the selection controls, then choose **Save selected
+   reviews**. **Select all rows on this page** selects only rows with current
+   findings. Selection is limited to the current page; existing outcomes
    remain in review history. Save individual drafts on those rows first. Use
    **Back to review controls** below the rows to return to the selection and
    draft controls without losing the current page's selections.
@@ -874,8 +930,9 @@ These checks do not change saved extracts or their findings.
    extracts** when saving it (also available for a shared finding review).
    Existing decisions can be saved again with this option. On a later extract,
    **Previously reviewed** highlights unreviewed rows with matching evidence.
-   Open the rows, check the earlier outcome and reason, select the suggestions,
-   and confirm them together on the current page. Each confirmation appends a
+   Open a row, check the earlier outcome and reason, then choose **Use previous
+   decision**. Alternatively select earlier decisions and choose **Apply
+   selected previous decisions**. Each action appends a
    new review linked to its source; it also remains eligible for future
    suggestions. To stop remembering a review in that extract, save a new review
    for that row without the checkbox. More recent matching reviews in other
@@ -905,7 +962,7 @@ These checks do not change saved extracts or their findings.
    in the adjustment history.
 
    To exclude individual saved rows instead of a whole release, select rows
-   on the current page and use **Exclude or restore selected rows** with shared
+   on the current page and use **Advanced: exclude or restore selected rows** with shared
    evidence. Only the selected observations are excluded; other rows in the
    release remain. The same control can restore previously excluded rows.
    Row exclusions are specific to this capture and never apply automatically
@@ -913,7 +970,7 @@ These checks do not change saved extracts or their findings.
    the complete saved row values and findings match uniquely within the order
    in both captures (ignoring local row ID and import timestamp, and customer
    name when either capture lacks it), with the same
-   source, rules and environment. Use **Find suggested row exclusions** to
+   source, rules and environment. Filter by **Row exclusion suggestions** to
    find matches across the extract, including rows without findings. Open
    the marked rows, inspect the earlier evidence and select suggestions on
    the current page to confirm together.
@@ -945,7 +1002,7 @@ These checks do not change saved extracts or their findings.
    findings, source, rules and environment match. Suggestions are never
    applied automatically: inspect the evidence and confirm each one. A newer
    matching cleared decision suppresses older suggestions.
-5. On **Review data**, expand **Extract details and calculation rules** below
+5. On **Review data**, expand **About this saved extract** below
    the review list for assembly guidance and provenance. **Business notes**
    follow these details. Use notes for observations about the extract or a named
    financial week. Notes added from a week investigation receive its week label. Notes

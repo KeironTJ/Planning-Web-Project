@@ -36,7 +36,7 @@
 {% block content %}
 <div class="container-fluid pt-0 pb-3">
   <p class="text-muted small mb-2">
-    Group product models by work content. Apply categories, then save your changes. These labels do not train forecasting models.
+    Group product models by work content. Apply categories, then save your changes.
   </p>
   {% if can_manage %}
   <dialog class="ai-category-dialog border rounded-3 p-0 shadow"
@@ -48,7 +48,7 @@
                 aria-label="Close category editor"></button>
       </div>
       <p class="text-muted small mb-3">
-        Create clear groups for the work products represent. Labels organise product review; they do not set forecasting rules.
+        Create clear groups for the work products represent. Use these labels to organise product review.
       </p>
       <div class="category-editor-list">
         {% for category in categories %}

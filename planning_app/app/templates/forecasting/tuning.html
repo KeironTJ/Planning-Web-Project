@@ -3,7 +3,7 @@
 {% block tool_page_header %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom pt-2 pb-2 mb-3">
   <h1 class="h3 mb-0">Model research</h1>
-  {% if extract %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.customer_changes', extract_id=extract.id) }}">Customer changes and coverage</a>{% endif %}
+  {% if extract %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.customer_changes', extract_id=extract.id) }}">Customer changes</a>{% endif %}
   <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.issued_forecasts', extract_id=extract.id if extract else none) }}">Issued forecast log</a>
   <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.business_events', extract_id=extract.id if extract else none) }}">Business events</a>
   <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.workflow_todo', stage='experiments', extract_id=extract.id if extract else none) }}">Benchmark comparisons</a>
@@ -11,16 +11,14 @@
 {% endblock %}
 {% block content %}
 <div class="container-fluid pb-4">
-  <div class="alert alert-warning">
-    <strong>Research, not the weekly routine.</strong> This evaluates a saved snapshot, not issued forecasts; it is not an untouched final holdout. Use <a href="{{ url_for('forecasting.dashboard') }}">Weekly forecast</a> to generate and issue with the fixed method.
-  </div>
+  <p class="text-muted">Compare model inputs and settings on saved data. To issue the weekly forecast, open <a href="{{ url_for('forecasting.weekly_forecast') }}">Forecast</a>.</p>
   {% if not extract %}
   <p>No saved extract is available. Save data before tuning.</p>
   {% else %}
   <section class="card mb-3"><div class="card-body">
     <h2 class="h5">Define an experiment &middot; {{ extract.reference }}</h2>
     <p>Question &rarr; how to build the total &rarr; inputs to test &rarr; compare by lead and season &rarr; record the decision.</p>
-    <p class="small text-muted">Test whether the previous week is enough before adding complexity. The default horizon is 12 weeks; good one-week-ahead accuracy does not establish accuracy at week 12. <a href="{{ url_for('forecasting.feature_decisions', extract_id=extract.id) }}">Feature decisions and rationale</a>.</p>
+    <p class="small text-muted">Start with previous-week inputs, then compare errors at each forecast lead. The default horizon is 12 weeks. <a href="{{ url_for('forecasting.feature_decisions', extract_id=extract.id) }}">View feature decisions</a>.</p>
     {% if not can_run %}
     <p>Starting development experiments is disabled in production.</p>
     {% elif not dependencies %}
@@ -44,7 +42,7 @@
   {% if logged %}
   <details class="card mb-3"><summary class="p-3">Experiment log ({{ logged | length }})</summary><div class="card-body pt-0">
     <h2 class="h5">Experiment log</h2>
-    <p class="small text-muted">Each completed run against the seasonal (same financial week last year) baseline on its own matched forecast pairs. Positive skill means less weekly error than that baseline. Runs with different targets, dates or horizons are not directly comparable; compare like with like.</p>
+    <p class="small text-muted">Each run is scored against same financial week last year. Positive skill means lower error. Compare runs with matching targets, dates and horizons.</p>
     <div class="table-responsive"><table class="table table-sm align-middle">
       <thead><tr><th>Run</th><th>Experiment / question</th><th>Target / build</th><th class="text-end">Horizon</th><th>Best method</th><th class="text-end">Weekly WAPE</th><th class="text-end">4-week WAPE</th><th class="text-end">Skill vs last year</th><th>Decision</th><th></th></tr></thead>
       <tbody>{% for item in logged %}{% set summary = summaries.get(item.id) %}{% set display = item.display_summary or {} %}{% set settings = display.get('settings', {}) %}<tr{% if run and item.id == run.id %} class="table-active"{% endif %}>
@@ -93,7 +91,7 @@
     {% if result.excluded_weeks %}<details><summary>Excluded target weeks</summary><p>{{ result.excluded_weeks | join(', ') }}</p></details>{% endif %}
     {% if result.event_types is defined %}
     <p>Event features: {{ result.event_types | join(', ') if result.event_types else 'Off' }}. Active events snapshotted: {{ result.events | length }}.</p>
-    <p class="small text-warning">Retrospective calendar snapshot: entries and revisions may not have been known at the extract date or historical forecast dates. Known-from dates are user-entered and not verified. No recorded event does not establish that none occurred. Scoped events are separate count and overlapping-day signals, not universal shutdowns or customer-level forecasts.</p>
+    <p class="small text-muted">Open the saved event snapshot to review dates, scope and known-from dates used by this run.</p>
     <details><summary>Saved event snapshot</summary>
       <ul class="small">{% for event in result.events %}<li>{{ event.name }} ({{ event.event_type }}, {{ event.scope }}{% if event.scope_label %}: {{ event.scope_label }}{% endif %}): {{ event.start | uk_date }}–{{ event.end | uk_date }}; known from {{ event.known_from | uk_date if event.known_from else 'unknown' }}; recorded {{ event.created_at }} UTC.</li>{% else %}<li>No active events recorded when this run was requested.</li>{% endfor %}</ul>
     </details>
@@ -121,7 +119,7 @@
   </div></section>
   <section class="card mb-3"><div class="card-body">
     <h2 class="h5">July–November comparison</h2>
-    <p class="small text-muted">Same eligible one-week-ahead targets for each method; later fits use actual earlier weeks. Positive bias means overforecast. This does not measure multi-week recursive accuracy.</p>
+    <p class="small text-muted">One-week-ahead scores on matching targets. Lower WAPE and MAE are better; positive bias means overforecast.</p>
     <div class="table-responsive"><table class="table table-sm table-striped">
       <thead><tr><th>Method</th><th>Variant</th><th class="text-end">Weeks</th><th class="text-end">WAPE</th><th class="text-end">MAE GBP</th><th class="text-end">Bias GBP</th></tr></thead>
       <tbody>{% for row in result.test %}<tr>
@@ -134,7 +132,7 @@
   {% if result.year_end_backtest is defined %}
   <section class="card mb-3"><div class="card-body">
     <h2 class="h5">Year-end recursive comparison</h2>
-    <p class="small text-muted">Fixed default boosting settings and recursive baselines, fitted before each December 2022–2025. All methods use the same available target weeks. This retrospective snapshot is not historical as-of evidence. Shutdown dates are not verified; unavailable or flagged actuals are excluded, not treated as zero.</p>
+    <p class="small text-muted">Models use fixed settings and are fitted before each December 2022–2025. Scores use matching available, unflagged target weeks.</p>
     <div class="table-responsive"><table class="table table-sm table-striped">
       <thead><tr><th>Method</th><th class="text-end">Weeks</th><th class="text-end">WAPE</th><th class="text-end">MAE GBP</th><th class="text-end">Bias GBP</th></tr></thead>
       <tbody>{% for row in result.year_end_backtest.scores %}<tr><th>{{ row.model }}</th><td class="text-end">{{ row.weeks }}</td><td class="text-end">{{ '{:.2f}%'.format(row.wape | float) }}</td><td class="text-end">{{ '{:,.2f}'.format(row.mae | float) }}</td><td class="text-end">{{ '{:+,.2f}'.format(row.bias | float) }}</td></tr>{% else %}<tr><td colspan="5">No usable year-end targets.</td></tr>{% endfor %}</tbody>
@@ -144,11 +142,11 @@
   {% endif %}
   <section class="card mb-3"><div class="card-body">
     <h2 class="h5">December development forecasts</h2>
-    <p class="small text-muted">Models are fitted once using {{ result.forecast_training_rows }} prior training rows. From the week beginning 30 November, later lags use earlier predictions, not future actuals. The first week was already partial at capture; it does not use partial actuals. These are whole financial weeks, including dates outside December; do not sum them as a calendar-month forecast. Legacy shutdown flags do not change predictions; selected calendar features affect only the separate event-aware model.</p>
+    <p class="small text-muted">Fitted using {{ result.forecast_training_rows }} prior training rows. Forecasts cover whole financial weeks from 30 November, using earlier predictions for later inputs. The event-aware model uses the selected calendar features.</p>
     {% if result.shutdown_periods is not defined or not result.shutdown_periods %}
-    <p class="text-warning">No legacy shutdown flags were configured for this run; unmarked weeks are not confirmed open. For newer runs, see the saved event snapshot above.</p>
+    <p class="small text-muted">No legacy shutdown dates configured. See the saved event snapshot for newer runs.</p>
     {% else %}
-    <p class="small">Configured shutdown dates: {% for period in result.shutdown_periods %}{{ period.start | uk_date }}–{{ period.end | uk_date }}{% if not loop.last %}; {% endif %}{% endfor %}. Weeks without an overlap are not independently confirmed open.</p>
+    <p class="small">Configured shutdown dates: {% for period in result.shutdown_periods %}{{ period.start | uk_date }}–{{ period.end | uk_date }}{% if not loop.last %}; {% endif %}{% endfor %}.</p>
     {% endif %}
     <div class="table-responsive"><table class="table table-sm table-striped">
       <thead><tr><th>Week starting</th><th>Week ending</th><th>Legacy shutdown flag</th>{% if result.events is defined %}<th>Recorded overlapping events</th>{% endif %}{% for key in result.forecasts[0].predictions %}<th class="text-end">{{ models[key] }} GBP</th>{% endfor %}</tr></thead>

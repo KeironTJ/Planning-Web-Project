@@ -30,7 +30,7 @@
         {% endfor %}
         <button type="submit" class="btn btn-primary"><i class="bi bi-plus-lg" aria-hidden="true"></i> Save extract and check</button>
       </form>
-      <p class="small text-muted mt-2 mb-0">Both dates are inclusive, by Epicor order date. Missing or conflicting dates are saved separately for review. This copies the local import; it does not refresh Epicor or change orders.</p>
+      <p class="small text-muted mt-2 mb-0">Refresh the Planning import first, then select the Epicor order-date range. Both dates are inclusive. Missing or conflicting dates are saved for review.</p>
       </details>
       {% endif %}
     </div>
@@ -75,14 +75,14 @@
   </section>
 
   <details class="card mb-4" id="live-checks">
-    <summary class="card-header">Live import checks and source limitations</summary>
+    <summary class="card-header">Current import checks</summary>
     <div class="card-body">
-    <p class="small text-muted">For diagnosing the current import, not assessing a saved extract.</p>
+    <p class="small text-muted">Inspect the current Planning import. Use Review data above for a saved extract.</p>
   <section class="card border-0 shadow-sm mb-4" aria-labelledby="snapshot-summary">
     <div class="card-body p-4">
       <p class="text-primary text-uppercase fw-semibold small mb-1">Live source checks</p>
       <h2 id="snapshot-summary" class="h5 fw-semibold">Current VA05 import</h2>
-      <p class="small text-muted mb-2">These counts describe the mutable local sales-order table (<code>bskyVA05v1</code>), not a saved extract or a training-readiness verdict.</p>
+      <p class="small text-muted mb-2">Counts from the current local VA05 import.</p>
       <div class="row g-3 mt-1">
         <div class="col-6 col-lg-3">
           <div class="border rounded p-3 h-100">
@@ -110,16 +110,14 @@
         </div>
       </div>
       <p class="small text-muted mt-3 mb-0">
-        The stored rows are not linked to an import batch. Distinct key counts describe the
-        current local table; they cannot establish source uniqueness or recreate an earlier import.
-        A release can have multiple planning rows, so this count does not indicate duplicates.
+        A release can have multiple planning rows. Compare row and release counts separately.
       </p>
     </div>
   </section>
 
   <section class="card mb-4" aria-labelledby="order-date-coverage">
     <div class="card-body p-4">
-      <h2 id="order-date-coverage" class="h5 fw-semibold">Project 1: Epicor order-date readiness</h2>
+      <h2 id="order-date-coverage" class="h5 fw-semibold">Epicor order-date coverage</h2>
       <p class="small text-muted">Epicor order date assigns releases to financial weeks. These checks group the current VA05 rows by order, line and release, using main observations where present. Customer received date is never substituted.</p>
       <div class="table-responsive">
         <table class="table table-sm align-middle mb-0">
@@ -133,12 +131,12 @@
                   No consistent dates recorded
                 {% endif %}
               </td>
-              <td class="text-muted">Across releases with one consistent date. A range does not prove continuous historical coverage.</td>
+              <td class="text-muted">Earliest and latest consistent release dates. Check weekly coverage in Explore intake.</td>
             </tr>
             <tr>
               <th scope="row">Releases dated inside {{ calendar }}</th>
               <td>{{ readiness.in_calendar_order_date_release_count }}</td>
-              <td class="text-muted">{{ calendar_start | uk_date }} to {{ calendar_end | uk_date }}, inclusive. Date coverage only: does not establish a completed week or a usable GBP observation.</td>
+              <td class="text-muted">{{ calendar_start | uk_date }} to {{ calendar_end | uk_date }}, inclusive.</td>
             </tr>
             <tr>
               <th scope="row">Releases with missing order dates</th>
@@ -180,12 +178,12 @@
             <tr>
               <th scope="row">Required dates earlier than order dates</th>
               <td>{{ readiness.ship_by_before_order_count }}</td>
-              <td class="text-muted">Exceptions need review; this check does not alter or discard records.</td>
+              <td class="text-muted">Review the affected releases.</td>
             </tr>
             <tr>
               <th scope="row">Missing release quantities</th>
               <td>{{ readiness.missing_release_qty_count }}</td>
-              <td class="text-muted">The release quantity is not established as remaining demand; its unit needs validation.</td>
+              <td class="text-muted">Check the release quantity and its unit.</td>
             </tr>
             <tr>
               <th scope="row">Nonpositive release quantities</th>
@@ -195,17 +193,17 @@
             <tr>
               <th scope="row">Missing or nonpositive GBP release values</th>
               <td>{{ readiness.missing_or_nonpositive_gbp_value_count }}</td>
-              <td class="text-muted">Current release values do not establish original intake values.</td>
+              <td class="text-muted">Review zero, negative and missing values.</td>
             </tr>
             <tr>
               <th scope="row">Observed quantity units</th>
               <td>{{ readiness.quantity_units|join(", ") or "None recorded" }}</td>
-              <td class="text-muted">The imported inventory UOM alone does not establish a common selling quantity basis.</td>
+              <td class="text-muted">Keep quantities in separate totals by unit.</td>
             </tr>
             <tr>
               <th scope="row">Observed currencies</th>
               <td>{{ readiness.currencies|join(", ") or "None recorded" }}</td>
-              <td class="text-muted">Conversion and valuation rules remain to be confirmed.</td>
+              <td class="text-muted">Weekly value analysis uses release values in GBP.</td>
             </tr>
             <tr>
               <th scope="row">Order-received date range</th>
@@ -227,12 +225,12 @@
                   No dates recorded
                 {% endif %}
               </td>
-              <td class="text-muted">The current schedule can change; historical as-of states are not retained here.</td>
+              <td class="text-muted">Earliest and latest dates in the current schedule.</td>
             </tr>
             <tr>
               <th scope="row">Latest row import timestamp</th>
               <td>{{ (readiness.latest_import_at | utcfmt('uk-datetime')) if readiness.latest_import_at else "Not recorded" }}</td>
-              <td class="text-muted">Import timestamps do not identify the query version or a complete extraction batch.</td>
+              <td class="text-muted">Most recent timestamp stored on an imported row.</td>
             </tr>
           </tbody>
         </table>
@@ -244,10 +242,9 @@
     <div class="card-body p-4">
       <h2 id="unresolved-sources" class="h5 fw-semibold">Remaining source checks</h2>
       <ul class="mb-0">
-        <li>Original receipt values and historical month-end states are not verified; saved extracts preserve what the import showed when captured.</li>
+        <li>Reconcile saved intake totals with the source report.</li>
         <li>Verify quantity units and conversion before adding a volume forecast.</li>
-        <li>Check additional financial years before extending the weekly analysis beyond the verified calendar.</li>
-        <li>For Project 2, establish dated amendments, cancellations, and actual shipment detail.</li>
+        <li>Check financial-year coverage before extending the analysis period.</li>
       </ul>
     </div>
   </section>

@@ -1,43 +1,63 @@
+{% set analysis_pages = [
+  ('forecasting.eda', 'Overview'),
+  ('forecasting.intake_history', 'Coverage'),
+  ('forecasting.weekly_intake', 'Weekly intake'),
+  ('forecasting.weekly_distribution', 'Unusual weeks'),
+  ('forecasting.time_patterns', 'Time patterns and lags'),
+  ('forecasting.customer_changes', 'Customer changes'),
+  ('forecasting.feature_decisions', 'Feature decisions')
+] %}
+{% set analysis_endpoints = analysis_pages | map('first') | list %}
+{% set current_index = analysis_endpoints.index(request.endpoint) if request.endpoint in analysis_endpoints else none %}
+{% set year_pages = ('forecasting.intake_history', 'forecasting.weekly_intake', 'forecasting.weekly_distribution') %}
+{% macro analysis_href(target, anchor=none) -%}
+{{ url_for(target, extract_id=extract.id,
+  year=selected_year if selected_year is defined and request.endpoint in year_pages and target in year_pages else none,
+  compare_year=compare_years if compare_years is defined and request.endpoint == 'forecasting.weekly_intake' and target == 'forecasting.weekly_intake' else none,
+  _anchor=anchor) }}
+{%- endmacro %}
 <nav class="ai-analysis-nav" aria-label="Intake analysis">
-  <div class="small fw-semibold mb-2">Analysis pages</div>
-  <ul class="ai-analysis-pages">
-    {% for endpoint, label in [
-      ('forecasting.intake_history', 'Coverage'),
-      ('forecasting.weekly_intake', 'Weekly intake'),
-      ('forecasting.weekly_distribution', 'Unusual weeks'),
-      ('forecasting.time_patterns', 'Time patterns and lags'),
-      ('forecasting.customer_changes', 'Customer changes and coverage'),
-      ('forecasting.feature_decisions', 'Feature decisions')
-    ] %}
-    <li><a class="btn btn-sm {{ 'btn-primary' if request.endpoint == endpoint else 'btn-outline-secondary' }}"
-       href="{{ url_for(endpoint, extract_id=extract.id, year=selected_year if request.endpoint in ('forecasting.weekly_intake', 'forecasting.weekly_distribution') and endpoint in ('forecasting.weekly_intake', 'forecasting.weekly_distribution') else none, compare_year=compare_years if request.endpoint == 'forecasting.weekly_intake' and endpoint == 'forecasting.weekly_intake' else none) }}"{% if request.endpoint == endpoint %} aria-current="page"{% endif %}>{{ label }}</a></li>
+  <ol class="ai-analysis-tabs">
+    {% for target, label in analysis_pages %}
+    <li><a class="ai-analysis-tab" href="{{ analysis_href(target) }}"{% if request.endpoint == target %} aria-current="page"{% endif %}>{{ label }}</a></li>
     {% endfor %}
-  </ul>
-  <div class="ai-analysis-submenu" role="group" aria-label="Sections within Weekly intake">
-    <span class="small fw-semibold">Within Weekly intake</span>
-    <ul class="ai-analysis-pages">
-      {% for label, anchor in [
-        ('Order value and activity', 'activity-heading'),
-        ('Customer concentration', 'concentration-heading'),
-        ('Product and customer mix', 'mix-heading')
-      ] %}
-      <li><a class="ai-analysis-sublink" href="{{ url_for('forecasting.weekly_intake', extract_id=extract.id, year=selected_year if request.endpoint in ('forecasting.weekly_intake', 'forecasting.weekly_distribution') else none, compare_year=compare_years if request.endpoint == 'forecasting.weekly_intake' else none, _anchor=anchor) }}">{{ label }}</a></li>
-      {% endfor %}
-    </ul>
+  </ol>
+  {% if current_index is not none %}
+  <div class="ai-analysis-steps">
+    {% if current_index == 0 %}
+    <a href="{{ url_for('forecasting.data_extract', extract_id=extract.id) }}"><i class="bi bi-arrow-left" aria-hidden="true"></i> Data &amp; checks</a>
+    {% else %}
+    {% set previous = analysis_pages[current_index - 1] %}
+    <a href="{{ analysis_href(previous[0]) }}"><i class="bi bi-arrow-left" aria-hidden="true"></i> {{ previous[1] }}</a>
+    {% endif %}
+    {% if current_index == analysis_pages | length - 1 %}
+    <a href="{{ url_for('forecasting.business_events') }}">Next: Business calendar <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+    {% else %}
+    {% set following = analysis_pages[current_index + 1] %}
+    <a href="{{ analysis_href(following[0]) }}">Next: {{ following[1] }} <i class="bi bi-arrow-right" aria-hidden="true"></i></a>
+    {% endif %}
   </div>
-  {% if request.endpoint == 'forecasting.time_patterns' %}
-  <div class="ai-analysis-submenu" role="group" aria-label="Sections within Time patterns and lags">
-    <span class="small fw-semibold">Within Time patterns and lags</span>
-    <ul class="ai-analysis-pages">
-      {% for label, anchor in [
-        ('Seasonality heatmap', 'seasonality-heading'),
-        ('Weekly trends by year', 'trends-heading'),
-        ('Lag relationships', 'lags-heading'),
-        ('Last-year benchmark', 'benchmark-heading')
-      ] %}
-      <li><a class="ai-analysis-sublink" href="#{{ anchor }}">{{ label }}</a></li>
-      {% endfor %}
-    </ul>
+  {% endif %}
+  {% set sections = [
+    ('weekly-net-heading', 'Weekly trend'),
+    ('yearly-heading', 'Yearly totals'),
+    ('mix-heading', 'Product and customer mix'),
+    ('values-heading', 'Weekly values')
+  ] if request.endpoint == 'forecasting.weekly_intake' and profile is defined and profile and profile.weeks else [
+    ('year-overview-heading', 'Compare years'),
+    ('distribution-chart-heading', 'Weekly values'),
+    ('unusual-weeks-heading', 'Weeks to investigate'),
+    ('distribution-summary-heading', 'Impact of exclusions')
+  ] if request.endpoint == 'forecasting.weekly_distribution' and profile is defined and profile and profile.weeks else [
+    ('seasonality-heading', 'Seasonal patterns and profile'),
+    ('trends-heading', 'Weekly values and coverage'),
+    ('lags-heading', '52-week lag profile'),
+    ('benchmark-heading', 'Last-year benchmark')
+  ] if request.endpoint == 'forecasting.time_patterns' else [] %}
+  {% if sections %}
+  <div class="ai-analysis-sections" role="group" aria-label="On this page">
+    <span class="small fw-semibold">On this page:</span>
+    {% for anchor, label in sections %}<a href="#{{ anchor }}">{{ label }}</a>{% endfor %}
   </div>
   {% endif %}
 </nav>
