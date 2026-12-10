@@ -21,6 +21,9 @@ env/
 # ── ERP config (credentials — use .env instead) ──────────────────────────────
 config/config.json
 
+# ── Business data exports ────────────────────────────────────────────────────
+docs/forecasting/soi-review-input-2026.csv
+
 # ── Database ─────────────────────────────────────────────────────────────────
 *.db
 *.sqlite
