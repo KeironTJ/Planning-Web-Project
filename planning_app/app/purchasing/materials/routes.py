@@ -96,12 +96,23 @@ def index():
     week_options = {week["iso_key"]: week["week_label"] for week in so_breakdown["weeks"]}
     if week_filter and week_filter not in week_options:
         abort(400, description="Invalid coverage week.")
-    orders = [
-        order for order in so_breakdown["orders"]
-        if (not status_filter or order["status"] == status_filter)
-        and (not week_filter or order["iso_key"] == week_filter)
-        and (not customer_filter or order["customer_code"] == customer_filter)
-    ]
+    orders = []
+    for order in so_breakdown["orders"]:
+        if status_filter and order["status"] != status_filter:
+            continue
+        if customer_filter and order["customer_code"] != customer_filter:
+            continue
+        if week_filter:
+            allocation = order["week_values"].get(week_filter)
+            if allocation is None:
+                continue
+            order = {
+                **order,
+                "due_date": allocation["due_date"],
+                "value": allocation["value"],
+                "iso_key": week_filter,
+            }
+        orders.append(order)
     return render_template(
         "materials/index.html",
         title="Material Availability",

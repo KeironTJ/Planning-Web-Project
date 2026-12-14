@@ -96,7 +96,7 @@
 <div class="card border-0 shadow-sm mb-4">
     <div class="card-header bg-transparent">
         <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
-            <span class="fw-semibold" id="soChartTitle">Open Orders by Material Status — Value</span>
+            <span class="fw-semibold" id="soChartTitle">Open Orders by Material Status — Value by Ship By Week</span>
             <div class="btn-group btn-group-sm" role="group">
                 <button type="button" class="btn btn-primary active" id="btnValue" onclick="setSoChartMode('value')">
                     <i class="bi bi-currency-pound me-1"></i>Value
@@ -111,6 +111,7 @@
         </div>
     </div>
     <div class="card-body">
+        <p class="text-muted small">Weekly values use each release's Ship By date (Epicor OrderRel_ReqDate). A sales order can contribute value to more than one week.</p>
         <canvas id="soBreakdownChart" height="90"></canvas>
     </div>
 </div>
@@ -157,7 +158,7 @@
         <h2 class="h6" id="coverageOrders">Sales Orders</h2>
         <div class="table-responsive">
             <table id="coverageOrdersTable" class="table table-sm table-hover align-middle">
-                <thead><tr><th>Sales Order</th><th>Customer Number</th><th>Customer Name</th><th>Requested Date</th><th>Coverage</th><th class="text-end">Value</th><th>Materials</th></tr></thead>
+                <thead><tr><th>Sales Order</th><th>Customer Number</th><th>Customer Name</th><th>Earliest Ship By</th><th>Coverage</th><th class="text-end">Value</th><th>Materials</th></tr></thead>
                 <tbody>
                     {% for order in orders %}
                     <tr>

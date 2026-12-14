@@ -98,6 +98,64 @@ def test_breakdown_scopes_match_orders_and_values(app, coverage_orders, group, e
     assert data["orders"][0]["so_number"] == "1003"
 
 
+def test_release_values_are_allocated_to_each_ship_by_week(
+    app, db, client, purchasing_user, rendered_contexts,
+):
+    first_ship_by = date.today() + timedelta(days=14)
+    later_ship_by = first_ship_by + timedelta(days=7)
+    for order_line, rel_num, ship_by, value in [
+        (1, 1, first_ship_by, 700),
+        (2, 1, later_ship_by, 900),
+    ]:
+        _db.session.add(SalesOrder(
+            order_num=3001, order_line=order_line, rel_num=rel_num,
+            open_order=True, selling_qty=1, shipped_qty=0,
+            req_date=ship_by, need_by_date=first_ship_by + timedelta(days=30),
+            release_price_gbp=value, assembly_seq=0,
+        ))
+    _db.session.add(SalesOrder(
+        order_num=3001, order_line=1, rel_num=1, assembly_seq=1,
+        open_order=True, selling_qty=1, shipped_qty=0,
+        req_date=first_ship_by, need_by_date=first_ship_by + timedelta(days=30),
+        release_price_gbp=700,
+    ))
+    _db.session.commit()
+
+    with app.test_request_context():
+        data = get_weekly_so_breakdown()
+
+    first_key = f"{first_ship_by.isocalendar().year}-W{first_ship_by.isocalendar().week:02d}"
+    later_key = f"{later_ship_by.isocalendar().year}-W{later_ship_by.isocalendar().week:02d}"
+    weekly = {week["iso_key"]: week for week in data["weeks"]}
+    order = next(order for order in data["orders"] if order["so_number"] == "3001")
+    assert data["total_count"] == 1
+    assert data["total_value"] == Decimal(1600)
+    assert len(data["orders"]) == 1
+    assert weekly[first_key]["total_value"] == Decimal(700)
+    assert weekly[later_key]["total_value"] == Decimal(900)
+    assert sum(week["total_value"] for week in weekly.values()) == data["total_value"]
+    assert weekly[first_key]["total_count"] == weekly[later_key]["total_count"] == 1
+    assert order["week_values"][first_key] == {
+        "due_date": first_ship_by, "value": Decimal(700),
+    }
+    assert order["week_values"][later_key] == {
+        "due_date": later_ship_by, "value": Decimal(900),
+    }
+
+    login(client, purchasing_user.email, "Purchasing!Pass1234")
+    response = client.get("/purchasing/materials/", query_string={"week": later_key})
+    assert response.status_code == 200
+    weekly_order = next(
+        order for order in rendered_contexts[-1]["orders"]
+        if order["so_number"] == "3001"
+    )
+    assert weekly_order["due_date"] == later_ship_by
+    assert weekly_order["value"] == Decimal(900)
+    assert b"Value by Ship By Week" in response.data
+    assert b"Epicor OrderRel_ReqDate" in response.data
+    assert b"Earliest Ship By" in response.data
+
+
 @pytest.fixture
 def rendered_contexts(app):
     contexts = []

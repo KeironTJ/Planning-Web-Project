@@ -232,7 +232,7 @@ document.addEventListener('DOMContentLoaded', function () {
         document.getElementById('soTableContainer').innerHTML =
             '<div class="card border-0 shadow-sm"><div class="card-header bg-transparent">'
             + '<span class="fw-semibold">Sales Orders by Week</span>'
-            + '<span class="text-muted small ms-2">\u2014 one row per sales order, worst-case coverage across all its lines</span>'
+            + '<span class="text-muted small ms-2">\u2014 distinct sales orders with releases due each week; values are allocated by release Ship By date</span>'
             + '</div><div class="card-body p-0"><div class="table-responsive">'
             + '<table class="table table-sm table-hover mb-0 align-middle" style="font-size:.83rem;">'
             + '<thead class="thead-subtle"><tr>' + th + '</tr></thead><tbody>' + rows + '</tbody></table>'
@@ -292,7 +292,7 @@ document.addEventListener('DOMContentLoaded', function () {
         chart.options.scales.y.ticks.callback = function (v) { return isValue ? '\u00a3' + (v >= 1000 ? (v/1000).toFixed(0) + 'k' : v) : isPct ? v + '%' : v; };
         chart.update();
         renderTable(mode);
-        document.getElementById('soChartTitle').textContent = 'Open Orders by Material Status \u2014 ' + (isValue ? 'Value' : isPct ? '% Share' : 'Volume');
+        document.getElementById('soChartTitle').textContent = 'Open Orders by Material Status \u2014 ' + (isValue ? 'Value' : isPct ? '% Share' : 'Volume') + ' by Ship By Week';
         ['btnValue','btnVolume','btnPct'].forEach(function (id) {
             var active = (id === 'btnValue' && isValue) || (id === 'btnVolume' && !isValue && !isPct) || (id === 'btnPct' && isPct);
             var btn = document.getElementById(id);

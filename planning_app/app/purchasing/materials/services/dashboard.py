@@ -229,16 +229,18 @@ def get_supplier_delivery(weeks_ahead: int = 8) -> dict:
 
 def get_weekly_so_breakdown(weeks_ahead: int = 12, *, material_group: str = "fabric") -> dict:
     """
-    Aggregate open SOs by ISO week and material status, returning SO count and
-    total order value per bucket.
+    Aggregate open SOs by ISO week and material status, allocating each
+    release's value to its own week.
 
     "Open"  = SalesOrder.open_order == True (Epicor API data, daily sync).
               Fully-shipped releases (shipped_qty >= selling_qty) are excluded —
               they stay "open" in Epicor until invoiced, but have no remaining
               material need, so counting them inflates the Overdue bucket.
-    Date    = req_date (OrderRel_ReqDate) — the customer-requested delivery date.
+    Date    = req_date (OrderRel_ReqDate) — the release Ship By date.
     Value   = sum of release_price_gbp, de-duplicated per (order_num, order_line,
               rel_num) so multiple assemblies/jobs don't double-count the value.
+              Weekly counts are distinct SOs with a release in that week; an SO
+              can therefore be counted in more than one weekly bucket.
     SO#     = str(order_num) — matches MaterialRequirementMain.so_number exactly.
 
     no_data status is folded into "ok" (no MRP requirements = no shortage risk).
@@ -299,6 +301,7 @@ def get_weekly_so_breakdown(weeks_ahead: int = 12, *, material_group: str = "fab
         .subquery()
     )
 
+    release_rows = db.session.query(release_subq).all()
     so_rows = (
         db.session.query(
             release_subq.c.order_num,
@@ -342,11 +345,15 @@ def get_weekly_so_breakdown(weeks_ahead: int = 12, *, material_group: str = "fab
     buckets: dict[str, dict] = {}
     orders: list[dict] = []
 
-    for r in so_rows:
-        d      = r.due_date
-        raw_st = status_map.get(str(r.order_num), "no_data")
+    week_orders: dict[tuple[str, str], set[str]] = defaultdict(set)
+    order_week_values: dict[int, dict[str, dict]] = defaultdict(dict)
+
+    for r in release_rows:
+        d = r.req_date
+        so_number = str(r.order_num)
+        raw_st = status_map.get(so_number, "no_data")
         status = "ok" if raw_st == "no_data" else raw_st
-        value  = r.total_value or Decimal(0)
+        value = r.release_price_gbp or Decimal(0)
 
         if d < current_week_start:
             key = OVERDUE_KEY
@@ -374,28 +381,39 @@ def get_weekly_so_breakdown(weeks_ahead: int = 12, *, material_group: str = "fab
                 b["due_before"] = week_end.isoformat()
                 buckets[key]    = b
 
-        buckets[key][status]["count"] += 1
         buckets[key][status]["value"] += value
-        orders.append({
-            "so_number": str(r.order_num),
-            "customer_code": r.customer_code or "",
-            "customer_name": r.customer_name or "",
-            "due_date": d,
-            "value": value,
-            "status": status,
-            "iso_key": key,
-        })
+        week_orders[(key, status)].add(so_number)
+        allocation = order_week_values[r.order_num].setdefault(
+            key, {"due_date": d, "value": Decimal(0)},
+        )
+        allocation["due_date"] = min(allocation["due_date"], d)
+        allocation["value"] += value
 
-    weeks = sorted(buckets.values(), key=lambda b: b["iso_key"])
-    for b in weeks:
+    for b in buckets.values():
+        for status in STATUSES:
+            b[status]["count"] = len(week_orders[(b["iso_key"], status)])
         b["total_count"] = sum(b[s]["count"] for s in STATUSES)
         b["total_value"] = sum(b[s]["value"] for s in STATUSES)
 
     totals = {s: {"count": 0, "value": Decimal(0)} for s in STATUSES}
-    for b in weeks:
-        for s in STATUSES:
-            totals[s]["count"] += b[s]["count"]
-            totals[s]["value"] += b[s]["value"]
+    for r in so_rows:
+        raw_st = status_map.get(str(r.order_num), "no_data")
+        status = "ok" if raw_st == "no_data" else raw_st
+        value = r.total_value or Decimal(0)
+        totals[status]["count"] += 1
+        totals[status]["value"] += value
+        orders.append({
+            "so_number": str(r.order_num),
+            "customer_code": r.customer_code or "",
+            "customer_name": r.customer_name or "",
+            "due_date": r.due_date,
+            "value": value,
+            "status": status,
+            "iso_key": min(order_week_values[r.order_num]),
+            "week_values": order_week_values[r.order_num],
+        })
+
+    weeks = sorted(buckets.values(), key=lambda b: b["iso_key"])
 
     return {
         "weeks":       weeks,
