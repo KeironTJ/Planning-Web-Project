@@ -1150,7 +1150,11 @@ def forecast_monitoring():
     )
     monitoring = (
         build_forecast_monitoring(actual_extract)
-        if actual_extract else {"entries": [], "summaries": [], "cohorts": [], "fields_available": False}
+        if actual_extract else {
+            "entries": [], "summaries": [], "cohorts": [],
+            "waterfall": {"methods": [], "leads": [], "scores": [], "issues": [], "targets": []},
+            "fields_available": False,
+        }
     )
     try:
         focus = monitoring_focus(monitoring, request.args.get("group"), request.args.get("lead"))

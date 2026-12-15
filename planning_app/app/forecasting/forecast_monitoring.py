@@ -8,7 +8,10 @@ import random
 from .business_events import snapshot_events
 from .evaluation_diagnostics import quantile
 from .experiments import zero_shutdown_weeks
-from .forecast_cohort import ACCURACY_BAND, MIN_WITHIN_BAND_PERCENT, PRIMARY_LEAD_DAYS
+from .forecast_cohort import (
+    ACCURACY_BAND, COHORT_NAME, MIN_WITHIN_BAND_PERCENT, PRIMARY_LEAD_DAYS,
+)
+from .model_comparison import COHORT as WEEKLY_COHORT
 from .models import ForecastDataExtract, ForecastDataRecord, ForecastIssuedPrediction
 from .weekly_intake import (
     REQUIRED_FIELDS, explore_intake_history, financial_year, financial_year_start, score_forecasts,
@@ -39,6 +42,74 @@ def _accuracy(pairs: list) -> dict:
         "over_band": over,
         "under_band": len(nonzero) - within - over,
         "zero_actual_weeks": len(pairs) - len(nonzero),
+    }
+
+
+def _weekly_waterfall(entries: list[dict]) -> dict:
+    """Build per-lead scores and the issue-by-target matrix for the operational cohort."""
+    weekly_entries = [entry for entry in entries if entry["cohort"] == WEEKLY_COHORT]
+    methods = sorted({entry["method"] for entry in weekly_entries})
+    leads = sorted({entry["issue_lead_days"] for entry in weekly_entries})
+    by_method_lead = defaultdict(list)
+    issue_times = {}
+    targets = {}
+    for entry in weekly_entries:
+        if entry["state"] == "scored":
+            by_method_lead[(entry["method"], entry["issue_lead_days"])].append(
+                (entry["forecast_gbp"], entry["actual_gbp"])
+            )
+        issued_at = entry["issued_at"]
+        if issued_at.tzinfo is None:
+            issued_at = issued_at.replace(tzinfo=timezone.utc)
+        issue_key = issued_at.astimezone(timezone.utc).isoformat()
+        issue_times[issue_key] = issued_at.astimezone(timezone.utc)
+        target_key = entry["target_week_start"].isoformat()
+        target = targets.setdefault(target_key, {
+            "target": target_key, "actual": None, "actual_state": entry["state"],
+            "actual_status": entry["status"], "forecasts": {},
+        })
+        if entry["actual_gbp"] is not None:
+            target["actual"] = str(entry["actual_gbp"])
+            target["actual_state"] = entry["state"]
+            target["actual_status"] = entry["status"]
+        target["forecasts"].setdefault(issue_key, {})[entry["method"]] = {
+            "value": str(entry["forecast_gbp"]),
+            "lead": entry["issue_lead_days"],
+        }
+
+    date_counts = defaultdict(int)
+    for issued_at in issue_times.values():
+        date_counts[issued_at.date()] += 1
+    issues = []
+    for key, issued_at in sorted(issue_times.items(), key=lambda item: item[1]):
+        label = issued_at.strftime("%d %b %Y")
+        if date_counts[issued_at.date()] > 1:
+            label += issued_at.strftime(" %H:%M UTC")
+        issues.append({
+            "key": key, "label": label,
+            "title": issued_at.strftime("%A %d %B %Y %H:%M UTC"),
+        })
+
+    scores = []
+    for method in methods:
+        cells = []
+        for lead in leads:
+            accuracy = _accuracy(by_method_lead[(method, lead)])
+            cells.append({
+                "lead": lead, "wape": accuracy["wape"],
+                "scored": len(by_method_lead[(method, lead)]),
+                "within_band": accuracy["within_band"],
+                "band_weeks": accuracy["band_weeks"],
+                "within_band_percent": accuracy["within_band_percent"],
+            })
+        scores.append({"method": method, "cells": cells})
+
+    return {
+        "methods": methods,
+        "leads": leads,
+        "scores": scores,
+        "issues": issues,
+        "targets": [targets[key] for key in sorted(targets)],
     }
 
 
@@ -218,7 +289,7 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
         issued_at = entry.issued_at
         if issued_at.tzinfo is None:
             issued_at = issued_at.replace(tzinfo=timezone.utc)
-        if issued_at.date() >= entry.target_week_start:
+        if issued_at.date() > entry.target_week_start:
             continue
         issue_lead_days = (entry.target_week_start - issued_at.date()).days
         key = (entry.cohort, entry.method, entry.target_week_start, issue_lead_days if entry.cohort else None)
@@ -298,7 +369,7 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
     for (cohort, method, lead_days), counts in sorted(cohort_counts.items()):
         cohort_rows[cohort].append({
             "method": method, "issue_lead_days": lead_days,
-            "primary": lead_days == PRIMARY_LEAD_DAYS,
+            "primary": cohort == COHORT_NAME and lead_days == PRIMARY_LEAD_DAYS,
             **counts, **_accuracy(cohort_pairs[(cohort, method, lead_days)]),
         })
     cohorts = [
@@ -314,6 +385,7 @@ def build_forecast_monitoring(actual_extract: ForecastDataExtract) -> dict:
         "entries": details,
         "summaries": summaries,
         "cohorts": cohorts,
+        "waterfall": _weekly_waterfall(details),
         "fields_available": fields_available,
     }
 
@@ -332,7 +404,8 @@ def monitoring_focus(monitoring: dict, group: str | None, lead: str | None) -> d
     selected_lead = None
     if leads:
         if lead is None:
-            selected_lead = PRIMARY_LEAD_DAYS if PRIMARY_LEAD_DAYS in leads else leads[0]
+            default_lead = 0 if group == WEEKLY_COHORT else PRIMARY_LEAD_DAYS
+            selected_lead = default_lead if default_lead in leads else leads[0]
         else:
             try:
                 selected_lead = int(lead)
@@ -347,7 +420,8 @@ def monitoring_focus(monitoring: dict, group: str | None, lead: str | None) -> d
     ]
     return {
         "groups": groups, "group": group, "leads": leads, "lead": selected_lead,
-        "cohort": cohort, "entries": entries, "primary": selected_lead == PRIMARY_LEAD_DAYS,
+        "cohort": cohort, "entries": entries,
+        "primary": group == COHORT_NAME and selected_lead == PRIMARY_LEAD_DAYS,
         "counts": {state: sum(entry["state"] == state for entry in entries)
                    for state in ("scored", "pending", "excluded")},
         "chart": [

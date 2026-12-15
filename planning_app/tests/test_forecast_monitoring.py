@@ -200,10 +200,11 @@ def actual_extract(db_session, extra_rows=()):
     return extract
 
 
-def add_issue(db_session, *, method, target, amount, issued_at, source_id=1):
+def add_issue(db_session, *, method, target, amount, issued_at, source_id=1, cohort=None):
     db_session.add(ForecastIssuedPrediction(
         extract_id=source_id,
         extract_hash=f"{source_id:064d}"[-64:],
+        cohort=cohort,
         method=method,
         target_week_start=date.fromisoformat(target),
         forecast_gbp=Decimal(amount),
@@ -295,6 +296,15 @@ def test_monitoring_does_not_score_extract_without_required_gbp_fields(
     assert "<td class=\"text-end\">0</td>" in html
 
 
+def test_monitoring_without_saved_extract_renders_empty_waterfall(client, viewer_user):
+    login(client, viewer_user.email, "Viewer!Pass1234")
+
+    response = client.get("/ai-tools/forecasts/monitoring")
+
+    assert response.status_code == 200
+    assert 'id="monitoring-waterfall-data"' in response.get_data(as_text=True)
+
+
 def test_cohort_monitoring_scores_each_lead_and_recorded_shutdown_zeros(
     db_session, client, viewer_user,
 ):
@@ -375,12 +385,48 @@ def test_monitoring_defaults_to_operational_group_and_keeps_manual_forecasts_sep
             forecast_gbp=Decimal("1000"),
             issued_at=datetime(2027, 1, 25, tzinfo=timezone.utc),
         ))
+    add_issue(
+        db_session, method="Baseline", target="2027-01-04", amount="90000",
+            issued_at="2027-01-04T06:00:00", source_id=extract.id, cohort="Weekly forecast",
+    )
+    add_issue(
+        db_session, method="Baseline", target="2027-01-04", amount="110000",
+            issued_at="2027-01-05T06:00:00", source_id=extract.id, cohort="Weekly forecast",
+    )
+    add_issue(
+        db_session, method="SARIMA", target="2027-01-04", amount="105000",
+        issued_at="2027-01-04T06:00:00", source_id=extract.id, cohort="Weekly forecast",
+    )
     db_session.commit()
     monitoring = build_forecast_monitoring(extract)
     focus = monitoring_focus(monitoring, None, None)
     assert focus["group"] == "Weekly forecast"
-    assert len(focus["entries"]) == 1
-    assert focus["counts"] == {"scored": 0, "pending": 1, "excluded": 0}
+    assert focus["lead"] == 0
+    assert len(focus["entries"]) == 2
+    assert focus["entries"][0]["forecast_gbp"] == Decimal("90000")
+    assert focus["counts"] == {"scored": 2, "pending": 0, "excluded": 0}
+    assert focus["primary"] is False
+    archived = monitoring_focus(monitoring, "P1-GBP-weekly-v1", None)
+    assert archived["lead"] == 7
+    assert archived["primary"] is True
+    waterfall = monitoring["waterfall"]
+    assert waterfall["leads"] == [0, 7]
+    assert len(waterfall["issues"]) == 2
+    current_week_score = next(
+        row for row in waterfall["scores"] if row["method"] == "Baseline"
+    )
+    assert current_week_score["cells"][0] == {
+        "lead": 0, "wape": 10.0, "scored": 1, "within_band": 1,
+        "band_weeks": 1, "within_band_percent": 100.0,
+    }
+    matrix_week = next(row for row in waterfall["targets"] if row["target"] == "2027-01-04")
+    assert Decimal(matrix_week["actual"]) == Decimal("100000")
+    assert len(matrix_week["forecasts"]) == 1
+    forecasts = next(iter(matrix_week["forecasts"].values()))
+    assert {method: Decimal(cell["value"]) for method, cell in forecasts.items()} == {
+        "Baseline": Decimal("90000"), "SARIMA": Decimal("105000"),
+    }
+    assert {cell["lead"] for cell in forecasts.values()} == {0}
     manual = monitoring_focus(monitoring, "", None)
     assert len(manual["entries"]) == 1
     assert manual["entries"][0]["cohort"] is None
@@ -391,6 +437,12 @@ def test_monitoring_defaults_to_operational_group_and_keeps_manual_forecasts_sep
         f"/ai-tools/forecasts/monitoring?actual_extract_id={extract.id}",
     ).get_data(as_text=True)
     assert 'value="Weekly forecast" selected' in html
-    assert "Awaiting completed actuals" in html
-    assert 'id="monitoring-error-chart"' not in html
+    assert "Current week (issued Monday)" in html
+    assert "Showing forecasts issued on the Monday the target week starts." in html
+    assert "Lead days: 0" in html
+    assert "Accuracy by forecast lead" in html
+    assert 'id="monitoring-lead-chart"' in html
+    assert 'id="monitoring-vintage-method"' in html
+    assert 'id="monitoring-vintage-table"' in html
+    assert 'id="monitoring-error-chart"' in html
     assert "Manually recorded forecasts by method" not in html

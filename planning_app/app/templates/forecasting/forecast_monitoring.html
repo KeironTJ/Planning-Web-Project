@@ -27,7 +27,7 @@
     <div>
       <label class="form-label small" for="monitoring-lead">Lead time</label>
       <select class="form-select form-select-sm" id="monitoring-lead" name="lead">
-        {% for lead in focus.leads %}<option value="{{ lead }}"{% if lead == focus.lead %} selected{% endif %}>{{ lead }} days before target week</option>{% endfor %}
+        {% for lead in focus.leads %}<option value="{{ lead }}"{% if lead == focus.lead %} selected{% endif %}>{% if lead == 0 %}Current week (issued Monday){% else %}{{ lead }} days before target week{% endif %}</option>{% endfor %}
       </select>
     </div>
     {% endif %}
@@ -41,7 +41,7 @@
     </div>
     <button class="btn btn-sm btn-primary" type="submit">Update view</button>
   </form>
-  <p class="small text-muted mt-2 mb-0">{% if focus.lead is not none %}Showing forecasts issued {{ focus.lead }} days before the target week.{% else %}Manual forecasts use the latest entry per method and target week, with varying lead times.{% endif %} Choose a newer actuals extract as weeks complete.</p>
+  <p class="small text-muted mt-2 mb-0">{% if focus.lead == 0 %}Showing forecasts issued on the Monday the target week starts.{% elif focus.lead is not none %}Showing forecasts issued {{ focus.lead }} days before the target week.{% else %}Manual forecasts use the latest entry per method and target week, with varying lead times.{% endif %} Choose a newer actuals extract as weeks complete.</p>
   </div></section>
   {% endif %}
   {% if not extract %}
@@ -56,6 +56,47 @@
     <div class="col-12 col-sm-4"><div class="card h-100"><div class="card-body py-3"><div class="small text-muted">{{ label }}</div><strong class="h3">{{ count }}</strong><span class="small text-muted ms-2">forecast entries</span></div></div></div>
     {% endfor %}
   </div>
+  {% if focus.group == 'Weekly forecast' and monitoring.waterfall.methods %}
+  <section class="card mb-3" id="monitoring-lead-summary">
+    <div class="card-body">
+      <h2 class="h5">Accuracy by forecast lead</h2>
+      <p class="small text-muted">Each point compares one model at one lead using completed, usable weeks. Counts are shown because early results are based on small samples.</p>
+      <p id="monitoring-lead-chart-status" class="small" role="status">WAPE by lead time. Lower is better; hover over a point for the scored-week count.</p>
+      <div class="ai-chart-frame ai-chart-frame-sm"><canvas id="monitoring-lead-chart" role="img" aria-label="WAPE by issue lead time for each Weekly forecast model. Exact values and sample sizes are in the table."></canvas></div>
+      <div class="table-responsive mt-3">
+        <table class="table table-sm table-striped align-middle">
+          <caption class="small">WAPE and scored weeks for each model and issue lead. Within-10% counts exclude zero-actual weeks.</caption>
+          <thead><tr><th scope="col">Model</th>{% for lead in monitoring.waterfall.leads %}<th class="text-end" scope="col">{% if lead == 0 %}Current week{% else %}{{ lead }}d{% endif %}</th>{% endfor %}</tr></thead>
+          <tbody>{% for row in monitoring.waterfall.scores %}
+          <tr><th scope="row">{{ row.method }}</th>
+            {% for cell in row.cells %}
+            <td class="text-end">{% if cell.wape is not none %}{{ '{:.1f}%'.format(cell.wape) }} <span class="text-muted">(n={{ cell.scored }})</span>{% else %}— <span class="text-muted">(n={{ cell.scored }})</span>{% endif %}
+              {% if cell.within_band_percent is not none %}<div class="small text-muted">Within 10%: {{ cell.within_band }}/{{ cell.band_weeks }}</div>{% endif %}
+            </td>
+            {% endfor %}
+          </tr>{% endfor %}</tbody>
+        </table>
+      </div>
+      <p class="small text-muted mb-0">These are descriptive scores, not proof of a best model yet. Compare like leads and consider the sample size before drawing conclusions.</p>
+    </div>
+  </section>
+  <details class="ai-help mb-3" id="monitoring-vintage-waterfall">
+    <summary>Forecast waterfall by model</summary>
+    <div class="mt-3">
+      <p class="small text-muted">Rows are target weeks; columns are the saved issue dates. Each cell keeps that issue's original forecast, with the actual at the right. Cell labels show the error band where an actual is available. The table scrolls horizontally when needed.</p>
+      <label class="form-label small" for="monitoring-vintage-method">Model</label>
+      <select class="form-select form-select-sm w-auto mb-3" id="monitoring-vintage-method"></select>
+      <div class="table-responsive">
+        <table class="table table-sm table-bordered align-middle text-nowrap" id="monitoring-vintage-table">
+          <caption class="small">Forecast vintage by target week. Zero actuals have no percentage accuracy band.</caption>
+          <thead></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="small text-muted mb-0">A later issue is a new forecast, not an edit to earlier columns. A blank cell means that issue did not forecast that target week.</p>
+    </div>
+  </details>
+  {% endif %}
   {% if focus.counts.excluded %}
   <div class="alert alert-warning">Review {{ focus.counts.excluded }} excluded forecast entries in <a href="#monitoring-records">Weekly records</a>. <a href="{{ url_for('forecasting.data_extract', extract_id=extract.id) }}">Open data review</a>.</div>
   {% endif %}
@@ -175,5 +216,6 @@
   {% endif %}
 </div>
 <script id="monitoring-chart-data" type="application/json">{{ focus.chart | tojson }}</script>
+<script id="monitoring-waterfall-data" type="application/json">{{ monitoring.waterfall | tojson }}</script>
 <script defer src="{{ url_for('static', filename='js/modules/forecast_monitoring.js') }}"></script>
 {% endblock %}

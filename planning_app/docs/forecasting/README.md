@@ -48,8 +48,9 @@ homepage lists five steps:
    sections show 4-week total WAPE with a relative-error bar per model, each
    model's weekly error, and the run design, data and events used. Promotion
    variants are shown separately. Then select **Issue forecast**:
-   each model is refitted on every completed week and the 12 weeks from next
-   Monday are saved under the cohort `Weekly forecast`. A collapsed likely
+   each model is refitted on every completed week and 12 weeks are saved under
+   the cohort `Weekly forecast`, starting that Monday when issued on Monday or
+   the following Monday otherwise. A collapsed likely
    range adds ± the 80th-percentile absolute hold-out error (shutdown weeks
    excluded), with a hit rate that checks each hold-out week against a range
    built from the other weeks only.
@@ -95,8 +96,10 @@ means overforecast. Skill is the percentage MAE improvement over the baseline
 on the same eligible weeks. Positive skill is better; negative skill is worse.
 
 Weeks with quality exceptions are interpolated for fitting and left out of
-scoring. Issuing uses the latest saved extract and runs once per extract. Save
-fresh data and issue on a Monday so the first target is seven days ahead.
+scoring. Issuing uses the latest saved extract and runs once per extract.
+A Monday issue includes the current week as its first target; other issue days
+start on the following Monday. Monitoring scores that current-week forecast
+only after its actual week is complete.
 The hold-out scores are saved in the audit log with each issue.
 
 ### Automatic Monday issue
@@ -129,8 +132,11 @@ Earlier research tools (Model research, the frozen `P1-GBP-weekly-v1`
 cohort and its issued history, and Product categories) are under **Archive**.
 Their issued entries are retained and still appear in monitoring.
 
-Monitoring opens on **Weekly forecast** when available. Choose a forecast group,
-lead time and actuals extract in **Focus**. Status cards count forecast entries
+Monitoring opens on **Weekly forecast** when available, defaulting to the
+current-week forecast issued Monday (0 days before the target week). Choose a
+forecast group, lead time and actuals extract in **Focus**; other leads are
+scored separately. The archived `P1-GBP-weekly-v1` cohort retains its 7-day
+primary lead. Status cards count forecast entries
 (each method separately). The two charts compare issued forecasts with actuals
 and show signed weekly errors; method checkboxes change the charts without a
 reload. Missing or excluded actuals remain gaps, not zeroes. Use the status
@@ -138,6 +144,13 @@ filter in **Weekly records** to find entries needing data review. Accuracy
 scores, the archived primary-lead comparison and source evidence are expandable.
 Manual forecasts remain separate and use their latest entry per method/week
 with varying leads.
+
+For `Weekly forecast`, **Accuracy by forecast lead** compares each model's
+WAPE at the available lead times and shows the scored-week count. The
+collapsible **Forecast waterfall by model** places target weeks in rows and
+issue dates in columns, retaining each forecast alongside the actual. Colours
+mark within-10%, over-10% and under-10% errors; zero actuals are identified
+without a percentage band. Both views use the selected actuals extract.
 
 Monitoring does not score incomplete, missing or quality-flagged weeks. The
 paired comparison interval applies only to the archived cohort's `Combined`
