@@ -1,6 +1,7 @@
 #!/bin/bash
 # deploy.sh — pull latest, update deps, migrate DB, restart service.
 # Usage: ./deploy.sh [--install-research] [--no-migrate] [--no-logs]
+#        ./deploy.sh --install-research-only USER
 #
 # First-time PostgreSQL setup (run once before the first deploy):
 #   PLANNING_DB_PASS=secret ./setup_postgres.sh
@@ -18,13 +19,81 @@ SERVICE="planning"
 RESEARCH_SERVICE="planning-research.service"
 INSTALL_RESEARCH=0
 
+usage() {
+  echo "Usage: $0 [--install-research] [--no-migrate] [--no-logs]" >&2
+  echo "       $0 --install-research-only USER" >&2
+}
+
+validate_research_user() {
+  local worker_uid
+  if [ -z "$1" ] || ! worker_uid="$(id -u -- "$1" 2>/dev/null)" || [ "$worker_uid" -eq 0 ]; then
+    echo "The research worker requires an existing non-root user." >&2
+    echo "Set User= in $SERVICE.service or use --install-research-only USER." >&2
+    exit 1
+  fi
+}
+
+write_research_unit() {
+  local worker_user="$1" worker_group="$2"
+  echo "==> Installing the separate forecast research worker..."
+  cat > "/etc/systemd/system/$RESEARCH_SERVICE" <<EOF
+[Unit]
+Description=Planning forecast research worker
+After=network-online.target postgresql.service
+
+[Service]
+Type=exec
+User=$worker_user
+Group=$worker_group
+WorkingDirectory=$APP_DIR
+Environment=FLASK_ENV=production OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+ExecStart="$VENV/flask" --app wsgi:app forecast-research-worker
+Nice=10
+CPUQuota=100%
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+if [ "${1:-}" = --install-research-only ]; then
+  if [ "$#" -ne 2 ] || [[ "$2" = -* ]]; then
+    usage
+    exit 2
+  fi
+  worker_user="$2"
+  validate_research_user "$worker_user"
+  if ! runuser -u "$worker_user" -- test -x "$VENV/flask"; then
+    echo "The research user cannot execute $VENV/flask." >&2
+    exit 1
+  fi
+  if ! runuser -u "$worker_user" -- test -r "$APP_DIR/.env"; then
+    echo "The research user cannot read $APP_DIR/.env." >&2
+    exit 1
+  fi
+  write_research_unit "$worker_user" ""
+  systemctl daemon-reload
+  systemctl enable "$RESEARCH_SERVICE"
+  systemctl restart "$RESEARCH_SERVICE"
+  systemctl is-active "$RESEARCH_SERVICE"
+  exit 0
+fi
+
 NO_MIGRATE=0
 NO_LOGS=0
 for arg in "$@"; do
-  case $arg in
+  case "$arg" in
     --install-research) INSTALL_RESEARCH=1 ;;
     --no-migrate) NO_MIGRATE=1 ;;
     --no-logs)    NO_LOGS=1 ;;
+    *)
+      echo "Unexpected deploy option: $arg" >&2
+      usage
+      exit 2
+      ;;
   esac
 done
 
@@ -52,34 +121,10 @@ if [ "$NO_MIGRATE" -eq 0 ]; then
 fi
 
 if [ "$INSTALL_RESEARCH" -eq 1 ]; then
-  echo "==> Installing the separate forecast research worker..."
   worker_user="$(systemctl show "$SERVICE" --property=User --value)"
   worker_group="$(systemctl show "$SERVICE" --property=Group --value)"
-  if [ -z "$worker_user" ] || [ "$worker_user" = root ] || [ "$worker_user" = 0 ]; then
-    echo "Set a non-root User in planning.service before installing the research worker." >&2
-    exit 1
-  fi
-  cat > "/etc/systemd/system/$RESEARCH_SERVICE" <<EOF
-[Unit]
-Description=Planning forecast research worker
-After=network-online.target postgresql.service
-
-[Service]
-Type=exec
-User=$worker_user
-Group=$worker_group
-WorkingDirectory=$APP_DIR
-Environment=FLASK_ENV=production OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
-ExecStart="$VENV/flask" --app wsgi:app forecast-research-worker
-Nice=10
-CPUQuota=100%
-KillSignal=SIGINT
-Restart=on-failure
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-EOF
+  validate_research_user "$worker_user"
+  write_research_unit "$worker_user" "$worker_group"
 fi
 
 echo "==> Reloading systemd and restarting $SERVICE..."

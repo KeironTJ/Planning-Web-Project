@@ -599,19 +599,25 @@ as well) can check run sizes, queue rolling experiments, cancel waiting runs,
 record decisions and shortlist configurations. Only extracts labelled `LIVE`
 are eligible. DEV runs and shortlists are not copied into LIVE.
 
-On the Linux host, first pull the updated [deployment script](../../../deploy.sh).
-Check that `planning.service` specifies a non-root `User` and that this account
-can read `planning_app/.env` with the same production database and application
-settings as the web service. Settings defined only in the web unit are not
-inherited. From the repository root, with deployment privileges:
+On the Linux host, use the updated [deployment script](../../../deploy.sh).
+The worker account must be able to run the application virtual environment and
+read `planning_app/.env`, which must point to the same production database as
+the web service. Settings defined only in the web unit are not inherited.
 
-```bash
-./deploy.sh --install-research --no-logs
-systemctl status planning-research.service
-journalctl -u planning-research.service -n 50
-```
+- **Install just the worker:** Create a dedicated non-root system account (for
+  example, `useradd --system --user-group --no-create-home --shell /usr/sbin/nologin planning-research`
+  if the account does not exist). Grant that account the required path access and
+  read access to `.env` without making it public. From a checkout that already has
+  its forecasting requirements installed, run
+  `./deploy.sh --install-research-only planning-research` with deployment
+  privileges. This uses the named account's primary group and does not pull
+  code, install dependencies, migrate the database, or restart `planning.service`.
+  This is the option to use if `planning.service` runs as root.
+- **Install during a normal deployment:** If `planning.service` already specifies
+  a non-root `User`, `./deploy.sh --install-research --no-logs` uses that service's
+  identity and also restarts the web app.
 
-The install option writes and enables the systemd unit. Subsequent normal
+Both options write, enable and start `planning-research.service`. Subsequent normal
 deployments restart it if enabled. Use systemd drop-ins for local limits.
 The service runs `flask --app wsgi:app forecast-research-worker` with
 `FLASK_ENV=production`, not another HTTP server or scheduler. It polls the
@@ -620,9 +626,11 @@ needed. One fit job runs at a time, at lower CPU priority with a one-core
 quota. The web app still validates inputs and estimates work. The processes
 share the host's RAM, disk and database; check utilisation before large runs.
 
-To verify, queue a small Explore run on a LIVE extract. Check that it moves
-from waiting to running to completed and that the issued log is unchanged.
-Without a worker, jobs stay queued; check the service and logs above.
+Check the service with `systemctl status planning-research.service --no-pager`
+and `journalctl -u planning-research.service -n 50 --no-pager`. To verify, use
+an existing waiting run (do not queue it again), or queue a small Explore run
+on a LIVE extract. Check that it moves from waiting to running to completed and
+that the issued log is unchanged. Without a worker, jobs stay queued.
 Deploy between jobs: a normal service stop interrupts the current experiment
 and marks it failed for resubmission. Waiting jobs survive. After a hard
 crash the existing six-hour stale-run check releases the slot. Neither
