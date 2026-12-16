@@ -1,6 +1,7 @@
 """Time-ordered development tuning and recursive weekly forecasts."""
 
 import math
+import warnings
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -9,6 +10,7 @@ import numpy as np
 from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.linear_model import LinearRegression
 from statsmodels.tsa.arima.model import ARIMA
+from statsmodels.tsa.statespace.sarimax import SARIMAX
 
 from app.forecasting.weekly_intake import IntakeWeek, financial_year, financial_year_start, score_forecasts
 from scripts.weekly_model_comparison import BOOSTING_SETTINGS, LOOKBACK, MIN_TRAINING_ROWS
@@ -61,6 +63,7 @@ class TrainingData:
     events: tuple[dict, ...] = ()
     event_types: frozenset[str] = frozenset()
     event_rows: list[list[float]] | None = None
+    series_starts: list[date] | None = None
 
 
 def _usable(week: IntakeWeek) -> bool:
@@ -96,14 +99,18 @@ def _training_data(
     prior = [week for week in weeks if week.start < target_start and _usable(week)]
     scale = max([abs(value(week)) for week in prior] + [1.0])
     first = weeks[0].start
+    series_starts = [
+        first + timedelta(weeks=i) for i in range((target_start - first).days // 7)
+    ]
     series = [
         value(by_start[start]) / scale if start in by_start and _usable(by_start[start]) else float("nan")
-        for start in (first + timedelta(weeks=i) for i in range((target_start - first).days // 7))
+        for start in series_starts
     ]
     return TrainingData(
         features, targets, target_weeks, target_starts, series, scale,
         [value(by_start[start]) for start in starts], events, event_types,
         [_event_features(start, events, event_types) for start in target_starts] if event_types else None,
+        series_starts,
     )
 
 
@@ -161,13 +168,162 @@ def _event_features(start: date, events: tuple[dict, ...], event_types: frozense
     return values
 
 
+def _sarimax_event_features(start: date, events: tuple[dict, ...], event_types: frozenset[str]) -> list[float]:
+    end = start + timedelta(days=6)
+
+    def overlaps(event: dict, event_type: str, *, company_wide: bool = False) -> bool:
+        return (
+            event["event_type"] == event_type
+            and (not company_wide or event["scope"] == "all")
+            and date.fromisoformat(event["start"]) <= end
+            and date.fromisoformat(event["end"]) >= start
+        )
+
+    shutdown = any(overlaps(event, "shutdown", company_wide=True) for event in events)
+    features = [float(shutdown)]
+    if "promotion" in event_types:
+        features.append(float(any(overlaps(event, "promotion") for event in events)))
+    return features
+
+
+LIVE_BOOSTING = "gradient_boosting_live"
+LIVE_BOOSTING_MIN_ROWS = 52
+
+
+def _same_week_last_year(start: date) -> date:
+    year = financial_year(start)
+    return financial_year_start(year - 1) + timedelta(weeks=(start - financial_year_start(year)).days // 7)
+
+
+def _interpolated(data: TrainingData) -> tuple[np.ndarray, np.ndarray]:
+    """Raw and linearly interpolated GBP values on the training calendar, as the live models fit."""
+    if data.series_starts is None or len(data.series_starts) != len(data.series):
+        raise ValueError("Calendar features do not match the weekly series.")
+    raw = np.asarray(data.series, dtype=float)
+    known = np.flatnonzero(np.isfinite(raw))
+    if not len(known):
+        raise ValueError("At least one usable historical week is needed.")
+    return raw * data.scale, np.interp(np.arange(len(raw)), known, raw[known]) * data.scale
+
+
+def _live_features(start: date, filled: dict[date, float], data: TrainingData) -> list[float] | None:
+    """The live boosting inputs: financial week number, same week last year and company shutdown."""
+    last_year = filled.get(_same_week_last_year(start))
+    if last_year is None:
+        return None
+    week = (start - financial_year_start(financial_year(start))).days // 7 + 1
+    return [float(week), float(last_year), _sarimax_event_features(start, data.events, frozenset())[0]]
+
+
+def _live_lookup(data: TrainingData) -> dict[date, float]:
+    _, filled = _interpolated(data)
+    return dict(zip(data.series_starts, filled.tolist()))
+
+
+def _base(model: str) -> str:
+    """Saved configurations ("sarimax#2") fit exactly as their model type."""
+    return model.split("#", 1)[0]
+
+
+def _fourier_features(start: date, terms: int) -> list[float]:
+    """Sine/cosine pairs on the financial-year calendar, so 53-week years keep their phase."""
+    if not terms:
+        return []
+    year = financial_year(start)
+    year_start = financial_year_start(year)
+    weeks_in_year = (financial_year_start(year + 1) - year_start).days // 7
+    phase = 2 * math.pi * ((start - year_start).days // 7) / weeks_in_year
+    return [function(harmonic * phase) for harmonic in range(1, terms + 1) for function in (math.sin, math.cos)]
+
+
+@dataclass(frozen=True)
+class AutoArimaFit:
+    model: object
+    columns: tuple[int, ...]
+    fourier_terms: int
+
+    @property
+    def order(self) -> tuple[int, int, int]:
+        return tuple(self.model.order)
+
+
+def _auto_arima_rows(starts: list[date], data: TrainingData, terms: int) -> np.ndarray:
+    return np.asarray([
+        _sarimax_event_features(start, data.events, data.event_types) + _fourier_features(start, terms)
+        for start in starts
+    ], dtype=float)
+
+
+def _fit_auto_arima(params: dict, data: TrainingData) -> AutoArimaFit:
+    try:
+        import pmdarima
+    except ImportError as exc:
+        raise RuntimeError("Auto ARIMA needs the pmdarima package.") from exc
+    _, values = _interpolated(data)
+    values = values / data.scale
+    rows = _auto_arima_rows(data.series_starts, data, params["fourier_terms"])
+    # An input that never varies in training (e.g. no promotion yet) cannot be estimated.
+    columns = tuple(index for index in range(rows.shape[1]) if np.ptp(rows[:, index]) > 0)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            model = pmdarima.auto_arima(
+                values, X=rows[:, columns] if columns else None, seasonal=False, stepwise=True,
+                start_p=0, start_q=0, max_p=params["max_p"], max_d=params["max_d"], max_q=params["max_q"],
+                information_criterion=params["information_criterion"], error_action="ignore",
+                suppress_warnings=True, maxiter=50,
+            )
+        except (ValueError, np.linalg.LinAlgError) as exc:
+            raise RuntimeError(f"Auto ARIMA found no model that fits: {exc}") from exc
+    return AutoArimaFit(model, columns, params["fourier_terms"])
+
+
+def _auto_arima_forecast(fitted: AutoArimaFit, data: TrainingData, starts: list[date]) -> list[float]:
+    rows = _auto_arima_rows(starts, data, fitted.fourier_terms)
+    values = fitted.model.predict(n_periods=len(starts), X=rows[:, fitted.columns] if fitted.columns else None)
+    return [0.0 if row[0] else float(value) * data.scale for value, row in zip(values, rows, strict=True)]
+
+
 def _fit(model: str, params: dict, data: TrainingData):
+    model = _base(model)
+    if model == "auto_arima":
+        return _fit_auto_arima(params, data)
+    if model == LIVE_BOOSTING:
+        raw, _ = _interpolated(data)
+        lookup = _live_lookup(data)
+        rows, targets = [], []
+        for start, actual in zip(data.series_starts, raw):
+            features = _live_features(start, lookup, data) if math.isfinite(actual) else None
+            if features is not None:
+                rows.append(features)
+                targets.append(float(actual))
+        if len(rows) < LIVE_BOOSTING_MIN_ROWS:
+            raise ValueError("Live-specification boosting needs a year of weeks with a usable week last year.")
+        return GradientBoostingRegressor(**params).fit(rows, targets)
     if model == "regression":
         return LinearRegression(**params).fit([[row[-1]] for row in data.features], data.targets)
     if model == "arima":
         fitted = ARIMA(data.series, **params).fit(method_kwargs={"method": "powell", "maxiter": 500})
         if not fitted.mle_retvals.get("converged", False):
             raise RuntimeError("ARIMA did not converge.")
+        return fitted
+    if model == "sarimax":
+        if data.series_starts is None or len(data.series_starts) != len(data.series):
+            raise ValueError("SARIMAX calendar features do not match the weekly series.")
+        values = np.asarray(data.series, dtype=float)
+        known = np.flatnonzero(np.isfinite(values))
+        if not len(known):
+            raise ValueError("SARIMAX needs at least one usable historical week.")
+        values = np.interp(np.arange(len(values)), known, values[known])
+        exog = [
+            _sarimax_event_features(start, data.events, data.event_types)
+            for start in data.series_starts
+        ]
+        fitted = SARIMAX(
+            values, exog=exog, **params, enforce_stationarity=False, enforce_invertibility=False,
+        ).fit(disp=False, maxiter=500)
+        if not fitted.mle_retvals.get("converged", False):
+            raise RuntimeError("SARIMAX did not converge.")
         return fitted
     features = data.features
     if model in LAG1_MODELS:
@@ -188,7 +344,21 @@ def _fit(model: str, params: dict, data: TrainingData):
 
 
 def _predict(model: str, fitted, data: TrainingData, start: date) -> float:
-    if model == "arima":
+    model = _base(model)
+    if model == "auto_arima":
+        prediction = _auto_arima_forecast(fitted, data, [start])[0]
+    elif model == LIVE_BOOSTING:
+        features = _live_features(start, _live_lookup(data), data)
+        if features is None:
+            raise ValueError(f"{start}: no same financial week last year for live-specification boosting.")
+        prediction = 0.0 if features[2] else float(fitted.predict([features])[0])
+    elif model == "sarimax":
+        exog = [_sarimax_event_features(start, data.events, data.event_types)]
+        prediction = (
+            0.0 if exog[0][0]
+            else float(fitted.forecast(steps=1, exog=exog)[0]) * data.scale
+        )
+    elif model == "arima":
         prediction = float(fitted.forecast(steps=1)[0]) * data.scale
     else:
         features = [data.last_four[-1]] if model == "regression" or model in LAG1_MODELS else data.last_four[:]
@@ -229,8 +399,24 @@ def _evaluate(model: str, params: dict, samples: list[tuple[IntakeWeek, Training
 
 
 def _recursive(model: str, params: dict, data: TrainingData, starts: list[date]) -> list[float]:
-    fitted = _fit(model, params, data)
-    if model == "arima":
+    return _forecast_fitted(model, _fit(model, params, data), data, starts)
+
+
+def _forecast_fitted(model: str, fitted, data: TrainingData, starts: list[date]) -> list[float]:
+    label = MODELS.get(_base(model), model)
+    model = _base(model)
+    if model == "auto_arima":
+        predictions = _auto_arima_forecast(fitted, data, starts)
+    elif model == "sarimax":
+        exog = [
+            _sarimax_event_features(start, data.events, data.event_types)
+            for start in starts
+        ]
+        predictions = [
+            0.0 if feature[0] else float(value) * data.scale
+            for value, feature in zip(fitted.forecast(steps=len(starts), exog=exog), exog, strict=True)
+        ]
+    elif model == "arima":
         predictions = [float(value) * data.scale for value in fitted.forecast(steps=len(starts))]
     else:
         last_four = data.last_four[:]
@@ -239,12 +425,13 @@ def _recursive(model: str, params: dict, data: TrainingData, starts: list[date])
             current = TrainingData(
                 data.features, data.targets, data.target_weeks, data.target_starts,
                 data.series, data.scale, last_four, data.events, data.event_types, data.event_rows,
+                data.series_starts,
             )
             predicted = _predict(model, fitted, current, start)
             predictions.append(predicted)
             last_four = [*last_four[1:], predicted]
     if not all(math.isfinite(value) for value in predictions):
-        raise ValueError(f"{MODELS.get(model, model)} returned a non-finite recursive forecast.")
+        raise ValueError(f"{label} returned a non-finite recursive forecast.")
     return predictions
 
 

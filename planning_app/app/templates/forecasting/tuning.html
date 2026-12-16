@@ -1,81 +1,83 @@
 {% extends "forecasting/_base.html" %}
+{% from "forecasting/_design_timeline.html" import design_timeline %}
 {% block title %}{{ title }}{% endblock %}
 {% block tool_page_header %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 border-bottom pt-2 pb-2 mb-3">
   <h1 class="h3 mb-0">Model research</h1>
-  {% if extract %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.customer_changes', extract_id=extract.id) }}">Customer changes</a>{% endif %}
-  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.issued_forecasts', extract_id=extract.id if extract else none) }}">Issued forecast log</a>
-  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.business_events', extract_id=extract.id if extract else none) }}">Business events</a>
-  <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.workflow_todo', stage='experiments', extract_id=extract.id if extract else none) }}">Benchmark comparisons</a>
+  <div class="d-flex flex-wrap gap-2">
+    {% if extract and can_manage and can_run and dependencies %}<a class="btn btn-sm btn-primary" href="#new-experiment">New experiment</a>{% endif %}
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.weekly_forecast') }}">Live forecast</a>
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.issued_forecasts', extract_id=extract.id if extract else none) }}">Issued forecast log</a>
+    <a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.business_events', extract_id=extract.id if extract else none) }}">Business events</a>
+    {% if extract %}<a class="btn btn-sm btn-outline-primary" href="{{ url_for('forecasting.feature_decisions', extract_id=extract.id) }}">Feature decisions</a>{% endif %}
+  </div>
 </div>
 {% endblock %}
 {% block content %}
 <div class="container-fluid pb-4">
-  <p class="text-muted">Compare model inputs and settings on saved data. To issue the weekly forecast, open <a href="{{ url_for('forecasting.weekly_forecast') }}">Forecast</a>.</p>
+  <p class="text-muted">Research runs use a saved {{ 'LIVE' if live_research else 'development' }} extract and never issue or change a live forecast. {% if live_research %}A separate research worker fits one experiment at a time. Weekly forecasting and monitoring continue independently.{% else %}Use development to verify changes before deploying them.{% endif %}</p>
   {% if not extract %}
   <p>No saved extract is available. Save data before tuning.</p>
   {% else %}
   <section class="card mb-3"><div class="card-body">
-    <h2 class="h5">Define an experiment &middot; {{ extract.reference }}</h2>
-    <p>Question &rarr; how to build the total &rarr; inputs to test &rarr; compare by lead and season &rarr; record the decision.</p>
-    <p class="small text-muted">Start with previous-week inputs, then compare errors at each forecast lead. The default horizon is 12 weeks. <a href="{{ url_for('forecasting.feature_decisions', extract_id=extract.id) }}">View feature decisions</a>.</p>
-    {% if not can_run %}
-    <p>Starting development experiments is disabled in production.</p>
-    {% elif not dependencies %}
-    <p>Install the optional forecasting dependencies before starting.</p>
-    {% elif can_manage %}
-    <form method="post" action="{{ url_for('forecasting.experiment_tuning_start', extract_id=extract.id) }}">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">
-      <input type="hidden" name="schema" value="rolling-v1">
-      {% if request.args.get('copy_from') and controls.name %}<div class="alert alert-info small py-2">Settings copied from run {{ request.args.get('copy_from') }}. Change one thing, update the question, then run it to compare.</div>{% endif %}
-      {% include "forecasting/_tuning_controls.html" %}
-      <button class="btn btn-primary" type="submit">Run experiment</button>
-      <span class="small text-muted ms-2">Dates, inputs and fit budget are checked before queueing. One experiment runs at a time.</span>
-    </form>
-    {% else %}
-    <p>Starting an experiment requires manage planning permission.</p>
-    {% endif %}
+    <h2 class="h5">How to use model research &middot; {{ extract.reference }}</h2>
+    <ol class="small mb-2">
+      <li><strong>Explore</strong> by adding model configurations and setting the values each should try. Each run compares the best live replica with the best alternative on identical weeks.</li>
+      <li><strong>Shortlist</strong> challengers whose paired interval is clearly below zero, and record a decision on each run.</li>
+      <li><strong>Confirm</strong> a preselected challenger on the final {{ sealed.weeks }} weeks. If you choose a winner after looking at several results on those weeks, treat that as further selection, not independent confirmation.</li>
+      <li><strong>Change live</strong> only through a reviewed code change and a new cohort name, then monitor it prospectively.</li>
+    </ol>
+    {{ design_timeline({'training_start': '2021-01-04', 'tuning_start': controls.tuning_start, 'evaluation_start': controls.evaluation_start, 'evaluation_end': sealed.explore_end}, sealed) }}
+    <p class="small mb-0"><strong>Sealed final test for this extract:</strong> {{ sealed.start | uk_date }}&ndash;{{ sealed.end | uk_date }}.
+      {% if sealed.overlaps %}<span class="text-warning">Overlapping evaluation ranges in the experiment log: {% for item in sealed.overlaps %}<a href="{{ url_for('forecasting.experiment_tuning', extract_id=item.extract_id, run_id=item.id) }}">Run {{ item.id }}</a> ({{ item.status }}){% if not loop.last %}, {% endif %}{% endfor %}.</span>{% else %}No overlapping evaluation ranges found in the experiment log.{% endif %}
+      A newer extract can still contain previously evaluated weeks.</p>
   </div></section>
+  {% if queue.active or queue.waiting %}
+  <section class="card mb-3" aria-labelledby="research-queue-title"><div class="card-body">
+    <h2 class="h5" id="research-queue-title">Research queue</h2>
+    <p class="small text-muted">One run fits at a time, in submission order (up to {{ max_queued }} waiting). Reload to refresh. {% if live_research %}If runs remain waiting with no active run, check the planning-research service.{% endif %}</p>
+    <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+      <thead><tr><th>Position</th><th>Run</th><th>Experiment</th><th>Extract</th><th>Requested (UTC)</th><th></th></tr></thead>
+      <tbody>
+        {% if queue.active %}{% set item = queue.active %}<tr class="table-info"><td>{{ item.status | capitalize }}</td><td><a href="{{ url_for('forecasting.experiment_tuning', extract_id=item.extract_id, run_id=item.id) }}">{{ item.id }}</a></td><td>{{ (item.display_summary or {}).get('settings', {}).get('name') or ('Benchmark comparison' if item.kind == 'comparison' else 'Unnamed') }}</td><td>{{ item.extract_id }}</td><td>{{ item.requested_at.strftime('%d/%m/%Y %H:%M') }}</td><td></td></tr>{% endif %}
+        {% for item in queue.waiting %}<tr><td>Waiting {{ loop.index }}</td><td><a href="{{ url_for('forecasting.experiment_tuning', extract_id=item.extract_id, run_id=item.id) }}">{{ item.id }}</a></td><td>{{ (item.display_summary or {}).get('settings', {}).get('name') or 'Unnamed' }}</td><td>{{ item.extract_id }}</td><td>{{ item.requested_at.strftime('%d/%m/%Y %H:%M') }}</td>
+          <td>{% if can_manage %}<form method="post" action="{{ url_for('forecasting.experiment_cancel', run_id=item.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-danger" type="submit">Cancel</button></form>{% endif %}</td></tr>{% endfor %}
+      </tbody>
+    </table></div>
+  </div></section>
+  {% endif %}
   {% if runs %}
-  {% set logged = runs | selectattr('status', 'equalto', 'completed') | list %}
-  {% if logged %}
-  <details class="card mb-3"><summary class="p-3">Experiment log ({{ logged | length }})</summary><div class="card-body pt-0">
-    <h2 class="h5">Experiment log</h2>
-    <p class="small text-muted">Each run is scored against same financial week last year. Positive skill means lower error. Compare runs with matching targets, dates and horizons.</p>
+  <section class="card mb-3" aria-labelledby="experiment-log-title"><div class="card-body">
+    <h2 class="h5" id="experiment-log-title">Experiment log</h2>
+    <p class="small text-muted">Open a run to see its champion-vs-challenger result. Skill is against same financial week last year; positive means lower error. Compare runs with matching targets, dates and horizons.</p>
     <div class="table-responsive"><table class="table table-sm align-middle">
-      <thead><tr><th>Run</th><th>Experiment / question</th><th>Target / build</th><th class="text-end">Horizon</th><th>Best method</th><th class="text-end">Weekly WAPE</th><th class="text-end">4-week WAPE</th><th class="text-end">Skill vs last year</th><th>Decision</th><th></th></tr></thead>
-      <tbody>{% for item in logged %}{% set summary = summaries.get(item.id) %}{% set display = item.display_summary or {} %}{% set settings = display.get('settings', {}) %}<tr{% if run and item.id == run.id %} class="table-active"{% endif %}>
+      <thead><tr><th>Run</th><th>Experiment / question</th><th>Purpose</th><th>Target / build</th><th class="text-end">Horizon</th><th>Best method</th><th class="text-end">Weekly WAPE</th><th class="text-end">4-week WAPE</th><th class="text-end">Skill vs last year</th><th>Decision</th><th></th></tr></thead>
+      <tbody>{% for item in runs %}{% set summary = summaries.get(item.id) %}{% set display = item.display_summary or {} %}{% set settings = display.get('settings', {}) %}<tr{% if run and item.id == run.id %} class="table-active"{% endif %}>
         <td><a href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id, run_id=item.id) }}">{{ item.id }}</a></td>
-        <td>{{ settings.get('name') or 'Unnamed' }}{% if settings.get('question') %}<div class="small text-muted">{{ settings.question }}</div>{% endif %}</td>
+        <td>{{ settings.get('name') or 'Unnamed' }}{% if settings.get('question') %}<div class="small text-muted">{{ settings.question | truncate(120) }}</div>{% endif %}</td>
+        <td class="small">{{ 'Frozen cohort' if item.id in sealed.cohort else purposes.get(settings.get('purpose'), 'Before sealed test') if settings else '?' }}</td>
         <td>{{ target_scopes.get(settings.get('scope', 'company'), 'Whole company') }}{% if settings.get('scope_keys') %}<div class="small text-muted">{{ settings.scope_keys | join(', ') | truncate(60) }}</div>{% endif %}{% for level in settings.get('aggregation_levels', ['customers'] if settings.get('segmentation_model') else []) %}<div class="small text-muted">+ {{ aggregation_levels[level] }} &rarr; total</div>{% endfor %}</td>
-        <td class="text-end">{{ settings.get('horizon', '—') }}</td>
-        {% if summary and summary.winner %}
-        <td>{{ models.get(summary.winner.model, summary.winner.model) }} <span class="small text-muted">{{ summary.winner.variant }}</span></td>
+        <td class="text-end">{{ settings.get('horizon', '?') }}</td>
+        {% if item.status != 'completed' %}
+        <td colspan="4"><span class="badge {{ {'queued': 'text-bg-secondary', 'running': 'text-bg-info', 'failed': 'text-bg-danger'}.get(item.status, 'text-bg-light') }}">{{ 'waiting' if item.status == 'queued' and item.active_key is none else item.status }}</span>{% if item.error %} <span class="small text-muted">{{ item.error | truncate(90) }}</span>{% endif %}</td>
+        {% elif summary and summary.winner %}
+        <td>{{ method_labels(settings).get(summary.winner.model) or models.get(summary.winner.model, summary.winner.model) }} <span class="small text-muted">{{ summary.winner.variant }}</span></td>
         <td class="text-end">{{ '{:.1f}%'.format(summary.winner.wape) }}</td>
-        <td class="text-end">{{ '{:.1f}%'.format(summary.winner.block_wape) if summary.winner.block_wape is not none else '—' }}</td>
-        {% set skill = summary.winner.skill %}<td class="text-end {% if skill %}{{ 'text-success' if skill > 0 else 'text-danger' }}{% endif %}">{{ '{:+.1f}%'.format(skill) if skill is not none and summary.winner.model != 'seasonal_naive' else 'benchmark' if summary.winner.model == 'seasonal_naive' else '—' }}</td>
+        <td class="text-end">{{ '{:.1f}%'.format(summary.winner.block_wape) if summary.winner.block_wape is not none else '?' }}</td>
+        {% set skill = summary.winner.skill %}<td class="text-end {% if skill %}{{ 'text-success' if skill > 0 else 'text-danger' }}{% endif %}">{{ '{:+.1f}%'.format(skill) if skill is not none and summary.winner.model != 'seasonal_naive' else 'benchmark' if summary.winner.model == 'seasonal_naive' else '?' }}</td>
         {% else %}<td colspan="4" class="text-muted">No comparable scores</td>{% endif %}
-        <td>{% if display.get('decision') %}<span class="badge {{ {'keep': 'text-bg-success', 'reject': 'text-bg-secondary', 'investigate': 'text-bg-warning'}[display.decision.decision] }}">{{ decisions[display.decision.decision] }}</span>{% else %}<span class="text-muted small">Not reviewed</span>{% endif %}</td>
-        <td>{% if can_manage and can_run and item.kind == 'tuning' %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id, run_id=item.id, copy_from=item.id) }}">Revise</a>{% endif %}</td>
+        <td>{% if display.get('decision') %}<span class="badge {{ {'keep': 'text-bg-success', 'reject': 'text-bg-secondary', 'investigate': 'text-bg-warning'}[display.decision.decision] }}">{{ decisions[display.decision.decision] }}</span>{% elif item.status == 'completed' %}<span class="text-muted small">Not reviewed</span>{% endif %}</td>
+        <td>{% if can_manage and can_run and item.kind == 'tuning' and settings %}<a class="btn btn-sm btn-outline-secondary" href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id, run_id=item.id, copy_from=item.id) }}#new-experiment">Revise</a>{% endif %}</td>
       </tr>{% endfor %}</tbody>
     </table></div>
-  </div></details>
-  {% endif %}
-  <form method="get" class="d-flex flex-wrap align-items-end gap-2 mb-3">
-    <input type="hidden" name="extract_id" value="{{ extract.id }}">
-    <div><label class="form-label small" for="run_id">Saved tuning run</label>
-      <select class="form-select form-select-sm" id="run_id" name="run_id">
-        {% for item in runs %}<option value="{{ item.id }}"{% if item.id == run.id %} selected{% endif %}>Run {{ item.id }}{% if (item.display_summary or {}).get('settings', {}).get('name') %} · {{ item.display_summary.settings.name }}{% endif %} — {{ item.requested_at.strftime('%d/%m/%Y %H:%M:%S') }} UTC — {{ item.status }}</option>{% endfor %}
-      </select>
-    </div>
-    <button class="btn btn-sm btn-outline-primary" type="submit">Open</button>
-  </form>
+  </div></section>
   {% endif %}
   {% if not run %}
   <p>No tuning run has been saved for this extract.</p>
+  {% elif run.status == 'queued' and run.active_key is none %}
+  <div class="alert alert-secondary" role="status">Run {{ run.id }} is waiting in the research queue{% for item in queue.waiting if item.id == run.id %} (position {{ loop.index }}){% endfor %}. It starts automatically when the current run finishes.</div>
   {% elif run.status in ('queued', 'running') %}
-  <div class="alert alert-info" role="status">Run {{ run.id }} is {{ run.status }}. Reload to check progress. If interrupted, a run can be replaced after six hours.</div>
+  <div class="alert alert-info" role="status">Run {{ run.id }} is {{ run.status }}. Reload to check progress. An interrupted run is released after six hours and the queue moves on.</div>
   {% elif run.status == 'failed' %}
   <div class="alert alert-danger" role="alert">Run {{ run.id }} failed: {{ run.error }}</div>
   {% elif run.status == 'completed' %}
@@ -155,11 +157,34 @@
   </div></section>
   {% endif %}
   {% endif %}
+  <section class="card mb-3" id="new-experiment"><div class="card-body">
+    <h2 class="h5">New experiment &middot; {{ extract.reference }}</h2>
+    <p class="small text-muted">Purpose &rarr; models &rarr; inputs &rarr; evaluation design &rarr; grid and run size &rarr; run. Change one thing at a time and say why in the question.</p>
+    {% if not can_run %}
+    <p>Choose an extract captured in LIVE to start production research.</p>
+    {% elif not dependencies %}
+    <p>Install the optional forecasting dependencies before starting.</p>
+    {% elif can_manage %}
+    <form method="post" id="research-form" action="{{ url_for('forecasting.experiment_tuning_start', extract_id=extract.id) }}" data-sealed-start="{{ sealed.start }}" data-sealed-end="{{ sealed.end }}" data-explore-end="{{ sealed.explore_end }}"{% if focus_form %} data-focus="1"{% endif %}>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="capture_identity" value="{{ extract.capture_identity }}">
+      <input type="hidden" name="schema" value="rolling-v1">
+      {% if request.args.get('copy_from') and controls.name %}<div class="alert alert-info small py-2">Settings copied from run {{ request.args.get('copy_from') }}. Change one thing, update the question, then run it to compare.</div>{% endif %}
+      {% include "forecasting/_tuning_controls.html" %}
+      <button class="btn btn-primary" type="submit">{{ 'Queue experiment' if live_research or queue.active or queue.waiting else 'Run experiment' }}</button>
+      <span class="small text-muted ms-2">Dates, inputs and fit budget are checked before saving. {% if live_research %}The worker picks up queued experiments even after you close this page.{% else %}Runs submitted while another is fitting wait in a queue.{% endif %}</span>
+    </form>
+    {% else %}
+    <p>Starting an experiment requires manage planning permission.</p>
+    {% endif %}
+  </div></section>
   {% endif %}
 </div>
 {% endblock %}
 {% block scripts %}
 {{ super() }}
+<script src="{{ url_for('static', filename='js/modules/forecast_research.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/modules/forecast_model_builder.js') }}" defer></script>
 {% if run and run.status == 'completed' and run.result.schema == 'rolling-v1' %}
 <script src="{{ url_for('static', filename='js/modules/forecast_rolling_charts.js') }}" defer></script>
 {% endif %}

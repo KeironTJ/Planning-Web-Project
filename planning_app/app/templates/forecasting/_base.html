@@ -31,7 +31,7 @@
   {% set active_stage = 'eda' if eda_stage else request.view_args.stage %}
 {% endif %}
 {% set selected_id = extract.id if extract is defined and extract else extract_id | default(none) %}
-{% set stage_labels = {'readiness': 'Data & checks', 'eda': 'Explore intake', 'calendar': 'Business calendar', 'forecast': 'Forecast', 'monitoring': 'Monitoring', 'experiments': 'Model research', 'categories': 'Product categories', 'forecasts': 'Issued forecast history'} %}
+{% set stage_labels = {'readiness': 'Data & checks', 'eda': 'Explore intake', 'calendar': 'Business calendar', 'forecast': 'Live forecast', 'monitoring': 'Monitoring', 'experiments': 'Model research', 'categories': 'Product categories', 'forecasts': 'Issued forecast history'} %}
 {% set stage_home = url_for('forecasting.data_readiness') if active_stage == 'readiness' else url_for('forecasting.eda', extract_id=selected_id) if active_stage == 'eda' else none %}
 <details class="d-md-none mb-3">
   <summary class="small fw-semibold">AI Tools menu</summary>
@@ -41,17 +41,17 @@
       ('readiness', '1. Data & checks', url_for('forecasting.data_extract', extract_id=selected_id) if selected_id is not none else url_for('forecasting.data_readiness')),
       ('eda', '2. Explore intake', url_for('forecasting.eda', extract_id=selected_id)),
       ('calendar', '3. Business calendar', url_for('forecasting.business_events')),
-      ('forecast', '4. Forecast', url_for('forecasting.weekly_forecast')),
-      ('monitoring', '5. Monitoring', url_for('forecasting.forecast_monitoring'))
+      ('experiments', '4. Model research', url_for('forecasting.experiment_tuning', extract_id=selected_id)),
+      ('forecast', '5. Live forecast', url_for('forecasting.weekly_forecast')),
+      ('monitoring', '6. Monitoring', url_for('forecasting.forecast_monitoring'))
     ] %}
     <a class="btn btn-sm {{ 'btn-primary' if active_stage == key else 'btn-outline-secondary' }}"
        href="{{ href }}"{% if active_stage == key %} aria-current="page"{% endif %}>{{ label }}</a>
     {% endfor %}
-    <details class="w-100"{% if active_stage in ('experiments', 'categories', 'forecasts') %} open{% endif %}>
+    <details class="w-100"{% if active_stage in ('categories', 'forecasts') %} open{% endif %}>
       <summary class="small fw-semibold">Archive</summary>
       <div class="d-flex flex-wrap gap-2 mt-2">
     {% for key, label, href in [
-      ('experiments', 'Model research', url_for('forecasting.experiment_tuning', extract_id=selected_id)),
       ('forecasts', 'Issued forecast history', url_for('forecasting.issued_forecasts')),
       ('categories', 'Product categories', url_for('forecasting.model_classifications'))
     ] %}

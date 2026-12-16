@@ -262,6 +262,27 @@ def test_event_aware_boosting_uses_recorded_events_for_predictions():
     assert shutdown < ordinary - 30
 
 
+def test_live_boosting_replica_uses_last_year_week_and_zeroes_shutdowns():
+    from app.forecasting.tuning_config import LIVE_SPECIFICATIONS
+    first = financial_year_start(2023)
+    starts = [first + timedelta(weeks=i) for i in range(156)]
+    series = [10.0 + (start - financial_year_start(financial_year(start))).days // 7 for start in starts]
+    target = financial_year_start(2026)
+    events = ({"event_type": "shutdown", "scope": "all", "start": target.isoformat(),
+               "end": (target + timedelta(days=6)).isoformat()},)
+    data = tuning.TrainingData(
+        features=[], targets=[], target_weeks=[], target_starts=[], series=series, scale=100.0,
+        last_four=[], events=events, series_starts=starts,
+    )
+    params = LIVE_SPECIFICATIONS["gradient_boosting_live"]
+    fitted = tuning._fit("gradient_boosting_live", params, data)
+    assert tuning._predict("gradient_boosting_live", fitted, data, target) == 0
+    ordinary = tuning._predict("gradient_boosting_live", fitted, data, target + timedelta(weeks=10))
+    assert ordinary == pytest.approx(2000, rel=0.05)
+    with pytest.raises(ValueError, match="year of weeks"):
+        tuning._fit("gradient_boosting_live", params, replace(data, series=series[:60], series_starts=starts[:60]))
+
+
 def test_enabled_event_type_requires_history_and_shares_comparison_targets(monkeypatch):
     seen = {}
     def evaluate(model, params, samples):

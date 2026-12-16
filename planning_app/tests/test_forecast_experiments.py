@@ -1,6 +1,7 @@
 import json
 import re
 import runpy
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -14,7 +15,10 @@ from app.forecasting.data_quality import delete_unreviewed_extract
 from app.forecasting.experiments import (
     _execute_experiment, backfill_display_summaries, start_experiment,
 )
-from app.forecasting.models import ForecastBusinessEvent, ForecastDataExtract, ForecastDataRecord, ForecastExperiment
+from app.forecasting.models import (
+    ForecastBusinessEvent, ForecastDataExtract, ForecastDataRecord, ForecastExperiment,
+    ForecastIssuedPrediction,
+)
 from app.forecasting.weekly_intake import REQUIRED_FIELDS
 from app.planning.workorder_plan.models import CustomerGroup
 from app.sales.orders.models import SalesOrder
@@ -112,7 +116,13 @@ def test_tuning_run_is_separate_from_comparisons_and_respects_permissions(
     run = db_session.get(ForecastExperiment, run.id)
     assert run.status == "completed" and run.active_key is None
     assert run.kind == "tuning" and run.display_summary is not None
+    assert ForecastIssuedPrediction.query.count() == 0
     assert periods_seen[0][0].isoformat() == "2026-12-21"
+
+    planner_page = client.get(
+        f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}"
+    ).get_data(as_text=True)
+    assert "SARIMAX (rolling order search)" in planner_page
 
     client.get("/auth/logout")
     login(client, viewer_user.email, "Viewer!Pass1234")
@@ -120,9 +130,10 @@ def test_tuning_run_is_separate_from_comparisons_and_respects_permissions(
     assert "December development forecasts" in html
     assert "No legacy shutdown dates configured" in html
     assert "19.00%" in html and "123.00" in html and "did not converge" in html
-    assert "Compare model inputs and settings on saved data." in html
+    assert "Research runs use a saved development extract" in html
     assert "not an untouched final holdout" not in html
-    assert 'aria-current="page">Model research' in html
+    assert 'aria-current="page">4. Model research' in html
+    assert "never issue or change a live forecast" in html
     comparison = client.get(f"/ai-tools/workflow/experiments?extract_id={extract.id}")
     assert b"No saved comparison for this extract" in comparison.data
     assert b"No completed comparisons" in client.get("/ai-tools/experiments/history").data
@@ -508,6 +519,54 @@ def test_business_event_migration_round_trip():
             assert "forecast_business_events" not in sa.inspect(conn).get_table_names()
 
 
+def test_shortlist_reuses_recipe_and_last_selection_across_extracts(
+    app, db_session, client, planner_user, viewer_user, monkeypatch,
+):
+    from .test_rolling_model_tuning import configuration, history, rolling
+
+    extract = saved_extract(db_session)
+    key = "gradient_boosting_lag1#2"
+    config = configuration(models=[key], model_labels={key: "Short horizon trees"}, retrain_every=13)
+    result = rolling.run_evaluation(history(), extract.captured_at.date(), config)
+    run = ForecastExperiment(
+        extract_id=extract.id, extract_hash=extract.content_hash, kind="tuning",
+        requested_at=datetime.now(timezone.utc), finished_at=datetime.now(timezone.utc),
+        status="completed", result={**result, "python": "test", "code_sha256": {}},
+    )
+    db_session.add(run)
+    db_session.commit()
+    endpoint = f"/ai-tools/experiments/runs/{run.id}/shortlist"
+    data = {"action": "save", "model": key, "reason": "Check winter bias"}
+    login(client, planner_user.email, "Planner!Pass1234")
+    for invalid in ({"model": "combined"}, {"model": "sarimax"}, {"reason": " "}):
+        assert client.post(endpoint, data={**data, **invalid}).status_code == 302
+        db_session.refresh(run)
+        assert not run.result.get("shortlist")
+    response = client.post(endpoint, data=data, follow_redirects=True)
+    assert b"Shortlisted: Check winter bias" in response.data
+    db_session.refresh(run)
+    assert run.result["settings"] == result["settings"]
+    other = saved_extract(db_session)
+    page = client.get(f"/ai-tools/experiments/tuning?extract_id={other.id}").get_data(as_text=True)
+    builder = json.loads(page.split('id="model-builder-data">')[1].split("</script>")[0])
+    item, = builder["shortlist"]
+    assert item["run_id"] == run.id and item["extract_id"] == extract.id
+    assert item["recipe"] == config.search["boosting"]
+    last = [row for row in result["selections"] if row["model"] == key][-1]
+    fixed = configuration(models=[key], search={key: item["fixed"]})
+    assert fixed.candidates(key) == [last["selected"]]
+    remove = {"action": "remove", "model": key}
+    assert client.post(endpoint, data=remove).status_code == 302
+    db_session.refresh(run)
+    assert not run.display_summary["shortlist"] and not run.result["shortlist"]
+    with monkeypatch.context() as patch:
+        patch.setitem(app.config, "APP_ENVIRONMENT", "production")
+        assert client.post(endpoint, data=data).status_code == 403
+    client.get("/auth/logout")
+    login(client, viewer_user.email, "Viewer!Pass1234")
+    assert client.post(endpoint, data=data).status_code == 403
+
+
 def test_rolling_form_preflights_before_queueing_and_saves_exact_settings(
     app, db_session, client, planner_user, viewer_user, monkeypatch,
 ):
@@ -606,6 +665,164 @@ def test_rolling_form_preflights_before_queueing_and_saves_exact_settings(
     login(client, viewer_user.email, "Viewer!Pass1234")
     assert client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}").status_code == 200
     assert client.post(endpoint, data=values).status_code == 403
+
+
+def test_research_runs_queue_respect_the_sealed_window_and_compare_against_live(
+    app, db_session, client, planner_user, monkeypatch,
+):
+    from app.forecasting.tuning_config import DEFAULT_SEARCH, RollingSettings
+    from .test_weekly_model_tuning import history
+    extract = saved_extract(db_session)
+    extract.captured_at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    db_session.commit()
+    monkeypatch.setattr("app.forecasting.experiments._completed_weeks", lambda extract: history())
+    monkeypatch.setattr("app.forecasting.routes.dependencies_available", lambda: True)
+    launched, dispatched = [], []
+    monkeypatch.setattr("app.forecasting.routes.launch_experiment", lambda app, run_id: launched.append(run_id))
+    monkeypatch.setattr("app.forecasting.experiments.launch_experiment", lambda app, run_id: dispatched.append(run_id))
+    login(client, planner_user.email, "Planner!Pass1234")
+    endpoint = f"/ai-tools/experiments/{extract.id}/tuning"
+    values = {
+        "schema": "rolling-v1", "capture_identity": extract.capture_identity, "purpose": "explore",
+        "training_start": "2021-01-04", "tuning_start": "2023-01-02",
+        "evaluation_start": "2024-01-01", "evaluation_end": "2025-12-28",
+        "window": "expanding", "window_weeks": 104, "horizon": 4, "retrain_every": 4, "tuning_retrain_every": 13,
+        "metric": "mae", "fit_budget": 3000, "models": ["regression"], "search": json.dumps(DEFAULT_SEARCH),
+    }
+
+    page = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}")
+    assert b'data-sealed-start="2026-06-01" data-sealed-end="2026-11-29"' in page.data
+    leaking = client.post(endpoint, data={**values, "evaluation_end": "2026-06-07"})
+    assert leaking.status_code == 400 and b"Exploratory evaluation must end by" in leaking.data
+    estimate = client.post(f"{endpoint}/estimate", data=values)
+    assert estimate.status_code == 200 and estimate.json["within_budget"] and estimate.json["fits"] > 0
+    assert estimate.json["purpose"] == "explore" and len(estimate.json["folds"]) == 2
+    assert ForecastExperiment.query.count() == 0
+    assert client.post(f"{endpoint}/estimate", data={**values, "fit_budget": 1}).json["within_budget"] is False
+
+    assert client.post(endpoint, data=values).status_code == 302 and len(launched) == 1
+    first = launched[0]
+    queued = client.post(endpoint, data={**values, "purpose": "confirm"}, follow_redirects=True)
+    assert b"is queued (position 1)" in queued.data and len(launched) == 1
+    confirm = ForecastExperiment.query.filter(ForecastExperiment.id != first).one()
+    assert confirm.active_key is None and confirm.status == "queued"
+    assert confirm.result["settings"]["evaluation_start"] == "2026-06-01"
+    assert confirm.result["settings"]["evaluation_end"] == "2026-11-29"
+    assert confirm.result["sealed_test"]["earlier_runs"] == []
+    from app.forecasting.tuning_config import LIVE_SPECIFICATIONS
+    parsed = RollingSettings.parse(confirm.result["settings"])
+    assert parsed.candidates("sarimax")[0] == LIVE_SPECIFICATIONS["sarimax"]
+    assert parsed.candidates("gradient_boosting_live")[0] == LIVE_SPECIFICATIONS["gradient_boosting_live"]
+    client.post(endpoint, data=values)
+    extra = ForecastExperiment.query.order_by(ForecastExperiment.id.desc()).first()
+    assert b"Research queue" in client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}").data
+    client.post(f"/ai-tools/experiments/runs/{extra.id}/cancel")
+    db_session.expire_all()
+    assert db_session.get(ForecastExperiment, extra.id).status == "failed"
+    with pytest.raises(ValidationError, match="already running"):
+        start_experiment(extract.id, extract.capture_identity, planner_user.id, kind="comparison")
+    db_session.rollback()
+
+    _execute_experiment(app, first)
+    db_session.expire_all()
+    assert db_session.get(ForecastExperiment, first).status == "completed"
+    assert dispatched == [confirm.id]
+    assert db_session.get(ForecastExperiment, confirm.id).active_key == "active"
+    html = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={first}")
+    assert b"Would changing the live forecast help?" in html.data
+    assert b"Live champion" in html.data and b"Exploratory" in html.data
+
+    _execute_experiment(app, confirm.id)
+    db_session.refresh(confirm)
+    assert confirm.status == "completed", confirm.error
+    newer = saved_extract(db_session)
+    newer.captured_at = extract.captured_at + timedelta(weeks=1)
+    db_session.commit()
+    weeks = history()
+    last = weeks[-1]
+    weeks.append(replace(last, start=last.start + timedelta(weeks=1), number=last.number + 1))
+    monkeypatch.setattr("app.forecasting.experiments._completed_weeks", lambda extract: weeks)
+    newer_page = f"/ai-tools/experiments/tuning?extract_id={newer.id}"
+    page = client.get(newer_page)
+    assert b"Overlapping evaluation ranges in the experiment log" in page.data
+    assert f"extract_id={extract.id}&amp;run_id={confirm.id}".encode() in page.data
+
+    response = client.post(f"/ai-tools/experiments/{newer.id}/tuning", data={
+        **values, "capture_identity": newer.capture_identity, "purpose": "confirm",
+    })
+    assert response.status_code == 302 and len(launched) == 2
+    repeated = db_session.get(ForecastExperiment, launched[-1])
+    assert repeated.result["sealed_test"]["earlier_runs"] == [confirm.id]
+    _execute_experiment(app, repeated.id)
+    db_session.refresh(repeated)
+    assert repeated.status == "completed", repeated.error
+    page = client.get(f"{newer_page}&run_id={repeated.id}")
+    assert f"Earlier runs {confirm.id} have overlapping evaluation ranges".encode() in page.data
+    assert b"unbiased final check" not in page.data
+
+
+def test_live_research_queues_for_separate_worker_without_issuing(
+    app, db_session, client, planner_user, viewer_user, monkeypatch,
+):
+    from .test_rolling_model_tuning import configuration, history
+
+    runner = app.test_cli_runner()
+    assert runner.invoke(args=["forecast-research-worker", "--once"]).exit_code != 0
+    monkeypatch.setitem(app.config, "APP_ENVIRONMENT", "production")
+    monkeypatch.setattr("app.forecasting.experiments._completed_weeks", lambda extract: history())
+    for module in ("routes", "experiments"):
+        monkeypatch.setattr(f"app.forecasting.{module}.launch_experiment", lambda *_: pytest.fail("in-app fit"))
+    extract = saved_extract(db_session)
+    endpoint = f"/ai-tools/experiments/{extract.id}/tuning"
+    page = f"/ai-tools/experiments/tuning?extract_id={extract.id}"
+    settings = configuration().as_dict()
+    values = {
+        **settings, "schema": "rolling-v1", "capture_identity": extract.capture_identity,
+        "search": json.dumps(settings["search"]),
+    }
+    login(client, viewer_user.email, "Viewer!Pass1234")
+    assert client.post(endpoint, data=values).status_code == 403
+    client.get("/auth/logout")
+    login(client, planner_user.email, "Planner!Pass1234")
+    assert b"research-form" not in client.get(page).data
+    assert client.post(endpoint, data=values).status_code == 400
+    assert client.post(f"{endpoint}/estimate", data=values).status_code == 400
+    assert ForecastExperiment.query.count() == 0
+    extract.source_settings = {**extract.source_settings, "capture_environment": "production"}
+    db_session.commit()
+    assert client.post(endpoint, data={"capture_identity": extract.capture_identity}).status_code == 403
+    assert b"Queue experiment" in client.get(page).data
+    assert client.post(f"{endpoint}/estimate", data=values).json["within_budget"]
+    for _ in range(2):
+        assert client.post(endpoint, data=values, follow_redirects=True).status_code == 200
+    first, second = ForecastExperiment.query.order_by(ForecastExperiment.id).all()
+    assert first.active_key is second.active_key is None
+    first_id, second_id = first.id, second.id
+    outcome = runner.invoke(args=["forecast-research-worker", "--once"])
+    assert outcome.exit_code == 0, (outcome.output, outcome.exception)
+    db_session.expire_all()
+    first = db_session.get(ForecastExperiment, first_id)
+    second = db_session.get(ForecastExperiment, second_id)
+    assert first.status == "completed", first.error
+    assert first.result["scores"] and first.result["sealed_test"]
+    assert second.status == "queued" and second.active_key is None
+    assert b"Research forecasts (not issued)" in client.get(f"{page}&run_id={first_id}").data
+    assert client.post(f"/ai-tools/forecasts/cohort/issue/{first_id}").status_code == 403
+    response = client.post(f"/ai-tools/experiments/runs/{first_id}/shortlist", data={
+        "action": "save", "model": "regression", "reason": "Check another LIVE extract",
+    }, follow_redirects=True)
+    assert b"Shortlisted: Check another LIVE extract" in response.data
+    assert b"Research shortlist across extracts (1)" in response.data
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("app.forecasting.experiments._rolling_result_for_extract", interrupt)
+    outcome = runner.invoke(args=["forecast-research-worker", "--once"])
+    assert outcome.exit_code == 0, outcome.exception
+    db_session.refresh(second)
+    assert second.status == "failed" and second.active_key is None
+    assert "worker stopped" in second.error
+    assert ForecastIssuedPrediction.query.count() == 0
 
 
 def test_customer_rolling_experiment_preflight_worker_and_saved_rendering(
@@ -760,8 +977,13 @@ def test_clean_workflow_runs_and_revises_customer_and_group_total_comparisons(
     login(client, planner_user.email, "Planner!Pass1234")
     page = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}").get_data(as_text=True)
     assert 'id="advanced-modelling" class="border rounded p-3 mb-3">' in page
-    assert 'value="12" required' in page and 'name="models" value="gradient_boosting_lag1" checked' in page
-    assert "Lag 1 uses the latest weekly value" in page and "Winter, 12-01, 02-29" in page
+    assert 'value="12" required' in page
+    assert '<input type="hidden" name="models" value="sarimax">' in page
+    assert '<input type="hidden" name="models" value="gradient_boosting_lag1#1">' in page
+    assert 'id="core-models"' in page and 'id="config-rows"' in page and 'id="add-model-type"' in page
+    assert 'id="model-builder-data"' in page and 'name="model_labels"' in page and "JSON lists" not in page
+    builder_js = (Path(app.root_path) / "static" / "js" / "modules" / "forecast_model_builder.js").read_text(encoding="utf-8")
+    assert "Lag 1 uses the latest weekly value" in builder_js and "Winter, 12-01, 02-29" in page
     assert 'id="customer_limit" name="customer_limit" min="0" max="100" value="10"' in page
     settings = aggregate_configuration().as_dict()
     values = {

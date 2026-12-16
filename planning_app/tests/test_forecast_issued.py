@@ -283,6 +283,23 @@ def test_issue_cohort_and_cohort_runs_require_the_latest_extract(db_session, pla
         start_cohort_run(extract.id, extract.capture_identity, planner_user.id)
 
 
+def test_frozen_cohort_runs_do_not_count_against_the_sealed_test(db_session):
+    from app.forecasting.experiments import sealed_state
+    extract, run = cohort_run(db_session)
+    changed = ForecastExperiment(
+        extract_id=extract.id, extract_hash=extract.content_hash, requested_at=run.requested_at,
+        status="completed", kind="tuning",
+        display_summary={"settings": {**run.display_summary["settings"], "horizon": 13}},
+    )
+    db_session.add(changed)
+    db_session.flush()
+
+    state = sealed_state(extract)
+
+    assert state["cohort"] == [run.id]
+    assert [item["id"] for item in state["overlaps"]] == [changed.id]
+
+
 def test_issued_log_lists_frozen_runs_with_issue_action(db_session, client, planner_user):
     extract, run = cohort_run(db_session)
     _, changed = cohort_run(db_session, horizon=13)

@@ -1,21 +1,27 @@
-"""Persist and run development comparisons without relying on worker memory."""
+"""Persist model research and run it separately from operational forecasting."""
 
 import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import logging
 import platform
 import threading
+import time
 from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 
+import click
+from flask import current_app
+from flask.cli import with_appcontext
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import defer
 
 from app.auth.models import AuditLog
-from app.core.exceptions import ValidationError
+from app.core.exceptions import NotFoundError, ValidationError
 from app.extensions import db
 
 from .data_quality import _lock_extract
@@ -26,18 +32,172 @@ from .weekly_intake import REQUIRED_FIELDS, RULES, explore_intake_history
 
 logger = logging.getLogger(__name__)
 TIMEOUT = timedelta(hours=6)
+# Research runs waiting behind the active run; each still runs one at a time.
+MAX_QUEUED = 10
+CANCELLED = "Cancelled before it started."
 
 
 def dependencies_available() -> bool:
     return all(importlib.util.find_spec(name) is not None for name in ("sklearn", "statsmodels"))
 
 
+def research_allowed(extract: ForecastDataExtract) -> bool:
+    return (
+        current_app.config["APP_ENVIRONMENT"] != "production"
+        or (extract.source_settings or {}).get("capture_environment") == "production"
+    )
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def _activated_at(run: ForecastExperiment) -> datetime:
+    """When the run took the active slot: on request, or later when promoted from the queue."""
+    value = (run.display_summary or {}).get("activated_at")
+    return _aware(datetime.fromisoformat(value) if value else run.requested_at)
+
+
+def _expire_stale(now: datetime) -> None:
+    for run in ForecastExperiment.query.filter_by(active_key="active").all():
+        if _activated_at(run) < now - TIMEOUT:
+            run.status, run.active_key, run.finished_at = "failed", None, now
+            run.error = "The run exceeded six hours or was interrupted. Start a new run."
+
+
+def _waiting_query():
+    return ForecastExperiment.query.filter(
+        ForecastExperiment.status == "queued", ForecastExperiment.active_key.is_(None),
+    ).order_by(ForecastExperiment.id)
+
+
+def queue_state() -> dict:
+    """The active run and the waiting runs, in the order they will start."""
+    return {
+        "active": ForecastExperiment.query.filter_by(active_key="active").first(),
+        "waiting": _waiting_query().all(),
+    }
+
+
+def sealed_state(extract: ForecastDataExtract) -> dict:
+    """Find research evaluation ranges overlapping this window across saved extracts.
+
+    Frozen cohort runs are not counted: they score the fixed live specification and select nothing.
+    """
+    from .forecast_cohort import matches_frozen_settings
+    from .tuning_config import SEALED_TEST_WEEKS, sealed_window
+
+    start, end = sealed_window(extract.captured_at.date())
+    runs = ForecastExperiment.query.with_entities(
+        ForecastExperiment.id, ForecastExperiment.extract_id, ForecastExperiment.status,
+        ForecastExperiment.display_summary["settings"].label("settings"),
+    ).filter_by(kind="tuning").order_by(ForecastExperiment.id)
+    overlaps, cohort = [], []
+    for run in runs:
+        settings = run.settings or {}
+        if matches_frozen_settings(settings):
+            if run.extract_id == extract.id:
+                cohort.append(run.id)
+            continue
+        if run.status not in {"queued", "running", "completed"}:
+            continue
+        first, last = settings.get("evaluation_start"), settings.get("evaluation_end")
+        if first and last and date.fromisoformat(first) <= end and date.fromisoformat(last) >= start:
+            overlaps.append({"id": run.id, "extract_id": run.extract_id, "status": run.status})
+    return {
+        "start": start, "end": end, "explore_end": start - timedelta(days=1),
+        "weeks": SEALED_TEST_WEEKS, "overlaps": overlaps, "cohort": cohort,
+    }
+
+
+def _rolling_config(
+    extract: ForecastDataExtract, rolling_settings: dict, *, budget: int | None = None, sealed: bool = True,
+):
+    """Validate the form against the sealed window, then preflight it exactly as the worker will run it."""
+    from .tuning_config import RollingSettings, sealed_window
+
+    values = dict(rolling_settings)
+    start, end = sealed_window(extract.captured_at.date())
+    if sealed and values.get("purpose") == "confirm":
+        values["evaluation_start"], values["evaluation_end"] = start.isoformat(), end.isoformat()
+    if budget is not None:
+        values["fit_budget"] = str(budget)
+    config = RollingSettings.parse(values)
+    if sealed and config.purpose == "explore" and config.evaluation_end >= start:
+        raise ValueError(
+            f"Exploratory evaluation must end by {(start - timedelta(days=1)).isoformat()}: "
+            f"{start.isoformat()} to {end.isoformat()} is the sealed final test. "
+            "Use a sealed confirmation run to score your shortlist there."
+        )
+    return config
+
+
+def _rolling_plan(extract, config, events, event_types):
+    from scripts.rolling_model_tuning import prepare_evaluation
+
+    weeks, _ = _target_weeks(extract, config, tuple(events))
+    return prepare_evaluation(
+        weeks, extract.captured_at.date(), config, tuple(events), event_types,
+        customer_rows=_aggregation_observations(extract, config), period=extract.order_period,
+    )
+
+
+def estimate_rolling(extract_id: int, identity: str, rolling_settings: dict, event_types: frozenset[str]) -> dict:
+    """Fit counts for a draft configuration, without saving or queueing anything."""
+    from .tuning_config import MAX_FITS
+
+    extract = db.session.get(ForecastDataExtract, extract_id)
+    if extract is None or extract.capture_identity != identity:
+        raise NotFoundError("The saved VA05 extract does not exist or has changed.")
+    if not research_allowed(extract):
+        raise ValidationError("Production research requires a LIVE extract.")
+    try:
+        draft = _rolling_config(extract, rolling_settings)
+        config = _rolling_config(extract, rolling_settings, budget=MAX_FITS)
+        plan = _rolling_plan(extract, config, snapshot_events(), event_types)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+    finally:
+        db.session.rollback()
+    by_model = {
+        config.label(model): sum(
+            len(config.candidates(model)) * len(fold.tuning) + 2 * len(fold.evaluation) for fold in plan.folds
+        ) + 1
+        for model in config.models
+    }
+    components = plan.fit_count - sum(by_model.values())
+    if components:
+        by_model["Customer/group components and split forecast"] = components
+    previous = next((
+        run for run in ForecastExperiment.query.options(defer(ForecastExperiment.result))
+        .filter_by(kind="tuning", status="completed")
+        .order_by(ForecastExperiment.id.desc()).limit(20)
+        if (run.display_summary or {}).get("settings", {}).get("models") and run.finished_at
+        and (run.display_summary or {}).get("fit_upper_bound")
+    ), None)
+    return {
+        "fits": plan.fit_count, "budget": draft.fit_budget, "within_budget": plan.fit_count <= draft.fit_budget,
+        "by_model": by_model, "purpose": config.purpose,
+        "evaluation": [config.evaluation_start.isoformat(), config.evaluation_end.isoformat()],
+        "folds": [
+            {"year": fold.year, "tuning_origins": len(fold.tuning), "evaluation_origins": len(fold.evaluation)}
+            for fold in plan.folds
+        ],
+        "previous": None if previous is None else {
+            "id": previous.id, "fits": previous.display_summary["fit_upper_bound"],
+            "minutes": round((_aware(previous.finished_at) - _activated_at(previous)).total_seconds() / 60, 1),
+        },
+    }
+
+
 def start_experiment(
     extract_id: int, identity: str, user_id: int | None, *, kind: str = "comparison",
     shutdown_periods: tuple[tuple[date, date], ...] = (),
     event_types: frozenset[str] = frozenset(),
-    rolling_settings: dict | None = None,
+    rolling_settings: dict | None = None, research: bool = False,
 ) -> ForecastExperiment:
+    """Save a run. Research runs respect the sealed final-test window and wait in a queue when busy;
+    other runs (comparisons, the frozen cohort) need the active slot immediately."""
     if kind not in ("comparison", "tuning"):
         raise ValidationError("Choose a valid experiment type.")
     if any(start > end for start, end in shutdown_periods):
@@ -45,41 +205,46 @@ def start_experiment(
     if not event_types.issubset({"shutdown", "promotion"}) or (kind != "tuning" and event_types):
         raise ValidationError("Choose valid business event features for tuning.")
     extract = _lock_extract(extract_id, identity)
+    external_worker = current_app.config["APP_ENVIRONMENT"] == "production"
+    if external_worker and not (research and kind == "tuning" and rolling_settings and research_allowed(extract)):
+        db.session.rollback()
+        raise ValidationError("Production accepts only rolling research on a LIVE extract.")
     if not REQUIRED_FIELDS.issubset(extract.source_settings.get("fields", ())):
         db.session.rollback()
         raise ValidationError("This extract does not contain the fields needed for weekly GBP.")
     events = snapshot_events() if kind == "tuning" else []
+    sealed = None
     if rolling_settings is not None:
         if kind != "tuning":
             raise ValidationError("Rolling settings are only supported for tuning.")
-        from .tuning_config import RollingSettings
-        from scripts.rolling_model_tuning import prepare_evaluation
-
         try:
-            config = RollingSettings.parse(rolling_settings)
-            weeks, _ = _target_weeks(extract, config, tuple(events))
-            prepare_evaluation(weeks, extract.captured_at.date(), config,
-                               tuple(events), event_types,
-                               customer_rows=_aggregation_observations(extract, config),
-                               period=extract.order_period)
+            config = _rolling_config(extract, rolling_settings, sealed=research)
+            _rolling_plan(extract, config, events, event_types)
         except ValueError as exc:
             db.session.rollback()
             raise ValidationError(str(exc)) from exc
         rolling_settings = config.as_dict()
+        if research:
+            state = sealed_state(extract)
+            sealed = {
+                "start": state["start"].isoformat(), "end": state["end"].isoformat(), "weeks": state["weeks"],
+                "earlier_runs": [item["id"] for item in state["overlaps"]],
+            }
     now = datetime.now(timezone.utc)
-    db.session.execute(
-        update(ForecastExperiment)
-        .where(
-            ForecastExperiment.active_key == "active",
-            ForecastExperiment.requested_at < now - TIMEOUT,
-        )
-        .values(status="failed", active_key=None, finished_at=now,
-                error="The run exceeded six hours or was interrupted. Start a new run.")
-        .execution_options(synchronize_session=False)
-    )
+    if not external_worker:
+        _expire_stale(now)
+    db.session.flush()
+    if research and rolling_settings is not None:
+        waiting = _waiting_query().count()
+        busy = external_worker or waiting or ForecastExperiment.query.filter_by(active_key="active").first() is not None
+        if busy and waiting >= MAX_QUEUED:
+            db.session.rollback()
+            raise ValidationError(f"The research queue is full ({MAX_QUEUED} waiting). Cancel or wait for a run.")
+    else:
+        busy = False
     run = ForecastExperiment(
         extract_id=extract.id, extract_hash=extract.content_hash, requested_by_id=user_id,
-        requested_at=now, status="queued", active_key="active",
+        requested_at=now, status="queued", active_key=None if busy else "active",
         kind=kind,
         display_summary=(
             {"settings": rolling_settings or {}, "decision": None, "decision_history": [], "scorecard": None}
@@ -90,7 +255,8 @@ def start_experiment(
             "shutdown_periods": [[start.isoformat(), end.isoformat()] for start, end in shutdown_periods],
             "event_types": sorted(event_types),
             "events": events,
-            **({"schema": "rolling-v1", "settings": rolling_settings} if rolling_settings is not None else {}),
+            **({"schema": "rolling-v1", "settings": rolling_settings, "sealed_test": sealed}
+               if rolling_settings is not None else {}),
         } if kind == "tuning" else None,
     )
     db.session.add(run)
@@ -99,7 +265,9 @@ def start_experiment(
         db.session.add(AuditLog(
             user_id=user_id, action="forecast_experiment_started",
             resource="forecast_data_extract",
-            details=json.dumps({"extract_id": extract.id, "experiment_id": run.id, "kind": kind}),
+            details=json.dumps({
+                "extract_id": extract.id, "experiment_id": run.id, "kind": kind, "queued": bool(busy),
+            }),
         ))
         db.session.commit()
     except IntegrityError as exc:
@@ -109,9 +277,85 @@ def start_experiment(
             constraint == "forecast_experiments_active_key_key"
             or str(exc.orig) == "UNIQUE constraint failed: forecast_experiments.active_key"
         ):
+            if research:
+                raise ValidationError("Another run took the research slot at the same moment. Submit again to queue it.") from exc
             raise ValidationError("Another model experiment is already running. Wait for it to finish.") from exc
         raise
     return run
+
+
+def claim_next_queued() -> int | None:
+    """Give the free active slot to the oldest waiting run; the unique key arbitrates concurrent claims."""
+    now = datetime.now(timezone.utc)
+    _expire_stale(now)
+    db.session.flush()
+    if ForecastExperiment.query.filter_by(active_key="active").first() is not None:
+        db.session.commit()
+        return None
+    run = _waiting_query().with_for_update().first()
+    if run is None:
+        db.session.commit()
+        return None
+    run.active_key = "active"
+    run.display_summary = {**(run.display_summary or {}), "activated_at": now.isoformat()}
+    run_id = run.id
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return None
+    return run_id
+
+
+def dispatch_queue(app) -> None:
+    if app.config["APP_ENVIRONMENT"] == "production":
+        return  # Only the dedicated worker may claim LIVE research.
+    run_id = claim_next_queued()
+    if run_id is not None:
+        launch_experiment(app, run_id)
+
+
+@click.command("forecast-research-worker")
+@click.option("--once", is_flag=True, help="Process at most one waiting run and exit.")
+@with_appcontext
+def research_worker(once: bool) -> None:
+    """Fit queued LIVE research synchronously, outside the web and scheduler processes."""
+    app = current_app._get_current_object()
+    if app.config["APP_ENVIRONMENT"] != "production":
+        raise click.ClickException("The research worker requires FLASK_ENV=production.")
+    if not dependencies_available():
+        raise click.ClickException("Install requirements-forecasting.txt before starting the research worker.")
+    while True:
+        with app.app_context():
+            run_id = claim_next_queued()
+        if run_id is not None:
+            click.echo(f"Processing research run {run_id}.")
+            try:
+                _execute_experiment(app, run_id)
+            except KeyboardInterrupt:
+                db.session.execute(
+                    update(ForecastExperiment)
+                    .where(ForecastExperiment.id == run_id, ForecastExperiment.active_key == "active")
+                    .values(status="failed", active_key=None, finished_at=datetime.now(timezone.utc),
+                            error="The research worker stopped during this run. Revise and resubmit it.")
+                )
+                db.session.commit()
+                return
+        if once:
+            return
+        if run_id is None:
+            time.sleep(10)
+
+
+def cancel_queued(run: ForecastExperiment, user) -> None:
+    if run.status != "queued" or run.active_key is not None:
+        raise ValidationError("Only runs still waiting in the queue can be cancelled.")
+    run.status, run.error, run.finished_at = "failed", CANCELLED, datetime.now(timezone.utc)
+    db.session.add(AuditLog(
+        user_id=getattr(user, "id", None), action="forecast_experiment_cancelled",
+        resource="forecast_experiment", details=json.dumps({"experiment_id": run.id}),
+    ))
+    db.session.commit()
 
 
 def _extract_rows(extract: ForecastDataExtract) -> list[dict]:
@@ -184,6 +428,76 @@ def target_options(extract: ForecastDataExtract | None) -> dict[str, dict[str, s
 
 
 DECISIONS = {"keep": "Keep", "reject": "Reject", "investigate": "Investigate further"}
+
+
+def shortlist_options(result: dict) -> dict:
+    """Keep the evaluated recipe distinct from the last fold's selected parameters."""
+    from .tuning_config import CORE_MODELS, base_model, method_labels, model_grid, valid_model_key
+
+    settings = result.get("settings") or {}
+    scores = {
+        row["model"]: row for row in result.get("scores", [])
+        if row["group"] == "Overall" and row["variant"] == "Tuned" and row["pairs"]
+    }
+    latest = {row["model"]: row for row in result.get("selections", []) if not row.get("stream")}
+    options = {}
+    for key, name in method_labels(settings).items():
+        if key in CORE_MODELS or not valid_model_key(key) or key not in scores or key not in latest:
+            continue
+        grid = model_grid(settings.get("search", {}), key)
+        selected = latest[key]["selected"]
+        if not isinstance(grid, dict) or not grid or not grid.keys() <= selected.keys():
+            continue
+        options[key] = {
+            "name": name, "base": base_model(key), "recipe": grid,
+            "fixed": {param: [selected[param]] for param in grid},
+            "year": latest[key]["year"], "wape": scores[key]["wape"], "mae": scores[key]["mae"],
+            "events": result.get("event_types", []),
+        }
+    return options
+
+
+def update_shortlist(run: ForecastExperiment, values, user) -> None:
+    result = run.result or {}
+    if run.kind != "tuning" or run.status != "completed" or result.get("schema") != "rolling-v1":
+        raise ValidationError("Shortlist only completed rolling experiments.")
+    key = values.get("model", "")
+    action = values.get("action", "")
+    saved = dict(result.get("shortlist", {}))
+    if action == "remove" and key in saved:
+        del saved[key]
+    elif action == "save" and key not in saved:
+        option = shortlist_options(result).get(key)
+        reason = values.get("reason", "").strip()
+        if not option:
+            raise ValidationError("Choose a scored research configuration from this run.")
+        if not reason or len(reason) > 500:
+            raise ValidationError("Enter a shortlist reason of up to 500 characters.")
+        saved[key] = {**option, "reason": reason, "recorded_at": datetime.now(timezone.utc).isoformat()}
+    else:
+        raise ValidationError("This shortlist has changed. Review the saved configurations.")
+    run.result = {**result, "shortlist": saved}
+    run.display_summary = {**(run.display_summary or _display_summary(result)), "shortlist": saved}
+    db.session.add(AuditLog(
+        user_id=user.id, action="forecast_experiment_shortlist", resource="forecast_experiment",
+        details=json.dumps({"experiment_id": run.id, "model": key, "action": action}),
+    ))
+    db.session.commit()
+
+
+def research_shortlist() -> list[dict]:
+    runs = ForecastExperiment.query.with_entities(
+        ForecastExperiment.id, ForecastExperiment.extract_id, ForecastExperiment.display_summary["shortlist"],
+    ).filter_by(kind="tuning", status="completed").order_by(ForecastExperiment.id.desc())
+    if current_app.config["APP_ENVIRONMENT"] == "production":
+        runs = runs.join(ForecastDataExtract, ForecastDataExtract.id == ForecastExperiment.extract_id).filter(
+            ForecastDataExtract.source_settings["capture_environment"].as_string() == "production",
+        )
+    return [
+        {**item, "run_id": run_id, "extract_id": extract_id, "model": key}
+        for run_id, extract_id, saved in runs
+        for key, item in (saved or {}).items()
+    ]
 
 
 def record_decision(run: ForecastExperiment, values, user) -> None:
@@ -264,6 +578,54 @@ def summarise_run(result: dict | None) -> dict | None:
             "baseline_reviews": review_scores.get(("seasonal_naive", "Baseline"), {})}
 
 
+def champion_challenger(result: dict, summary: dict | None) -> dict | None:
+    """Compare the best live-method replica with the best research alternative on identical pairs.
+
+    The Default variant of each live model reproduces the specification the Weekly forecast issues,
+    so the headline answers "would changing the live forecast have helped?", not just "beats last year?".
+    """
+    from .evaluation_diagnostics import paired_block_wape_interval
+    from .tuning_config import live_variants
+
+    if not summary or not result:
+        return None
+    live = live_variants(result.get("settings") or {}, result.get("event_types") or [])
+    methods = [item for item in summary["methods"] if item["wape"] is not None]
+    champion = next((item for item in methods if (item["model"], item["variant"]) in live), None)
+    if champion is None:
+        return None
+    unchanged = set()
+    live_models = {model for model, variant in live if variant == "Default"}
+    for model in live_models & {item["model"] for item in result.get("selections", []) if "stream" not in item}:
+        folds = [item for item in result["selections"] if item["model"] == model and "stream" not in item]
+        if folds and all(item["candidates"] and item["selected"] == item["candidates"][0]["settings"] for item in folds):
+            unchanged.add(model)
+    challenger = next((
+        item for item in methods
+        if (item["model"], item["variant"]) not in live and item["variant"] != "Default"
+        and not (item["variant"] == "Tuned" and item["model"] in unchanged)
+    ), None)
+    interval = None
+    if challenger is not None:
+        interval = paired_block_wape_interval(
+            result.get("predictions", []), challenger["model"], challenger["variant"],
+            reference=(champion["model"], champion["variant"]),
+        )
+    verdict = "none"
+    if interval and interval.get("ci_high") is not None:
+        verdict = (
+            "challenger" if interval["ci_high"] < 0 else "champion" if interval["ci_low"] > 0 else "unclear"
+        )
+    elif interval and interval.get("difference") is not None:
+        verdict = "too_short"
+    return {
+        "champion": champion, "champion_label": live[(champion["model"], champion["variant"])],
+        "challenger": challenger, "interval": interval, "verdict": verdict,
+        "live": [{"model": model, "variant": variant, "label": label} for (model, variant), label in live.items()],
+        "unchanged": sorted(unchanged),
+    }
+
+
 def _display_summary(result: dict | None) -> dict:
     """Keep the tuning log's display data separate from large prediction payloads."""
     result = result or {}
@@ -271,6 +633,7 @@ def _display_summary(result: dict | None) -> dict:
         "settings": result.get("settings") or {},
         "decision": result.get("decision"),
         "decision_history": result.get("decision_history") or [],
+        "shortlist": result.get("shortlist", {}),
         "scorecard": summarise_run(result),
     }
 
@@ -471,7 +834,8 @@ def _execute_experiment(app, run_id: int) -> None:
         try:
             claimed = db.session.execute(
                 update(ForecastExperiment)
-                .where(ForecastExperiment.id == run_id, ForecastExperiment.status == "queued")
+                .where(ForecastExperiment.id == run_id, ForecastExperiment.status == "queued",
+                       ForecastExperiment.active_key == "active")
                 .values(status="running")
             ).rowcount
             db.session.commit()
@@ -482,11 +846,18 @@ def _execute_experiment(app, run_id: int) -> None:
             extract = db.session.get(ForecastDataExtract, run.extract_id)
             if extract is None or extract.content_hash != run.extract_hash:
                 raise ValueError("The saved extract is unavailable or its identity changed.")
+            if app.config["APP_ENVIRONMENT"] == "production" and not (
+                research_allowed(extract) and run.kind == kind == "tuning"
+                and run.result.get("schema") == "rolling-v1" and run.result.get("sealed_test")
+            ):
+                raise ValueError("The LIVE worker only accepts rolling research on a LIVE extract.")
             if (run.result or {}).get("schema") == "rolling-v1":
                 result = _rolling_result_for_extract(
                     extract, run.result["settings"], tuple(run.result["events"]),
                     frozenset(run.result["event_types"]),
                 )
+                if run.result.get("sealed_test"):
+                    result["sealed_test"] = run.result["sealed_test"]
             else:
                 result = (
                     _tuning_result_for_extract(extract, tuple(
@@ -501,7 +872,7 @@ def _execute_experiment(app, run_id: int) -> None:
                 .where(ForecastExperiment.id == run_id, ForecastExperiment.status == "running")
                 .values(status="completed", active_key=None, finished_at=datetime.now(timezone.utc),
                         kind=result.get("kind", kind), result=result,
-                        display_summary=_display_summary(result) if kind == "tuning" else None)
+                        display_summary=_completed_summary(run, result) if kind == "tuning" else None)
             )
             db.session.commit()
         except Exception as exc:
@@ -519,6 +890,21 @@ def _execute_experiment(app, run_id: int) -> None:
                 .values(status="failed", active_key=None, finished_at=datetime.now(timezone.utc), error=reason)
             )
             db.session.commit()
+        try:
+            dispatch_queue(app)
+        except Exception:
+            db.session.rollback()
+            logger.exception("Could not start the next queued forecast experiment")
+
+
+def _completed_summary(run: ForecastExperiment, result: dict) -> dict:
+    summary = _display_summary(result)
+    previous = run.display_summary or {}
+    if previous.get("activated_at"):
+        summary["activated_at"] = previous["activated_at"]
+    if result.get("fit_upper_bound") is not None:
+        summary["fit_upper_bound"] = result["fit_upper_bound"]
+    return summary
 
 
 def launch_experiment(app, run_id: int) -> None:
@@ -551,9 +937,13 @@ def _rolling_result_for_extract(
     before = hashes()
     config = tuning_config.RollingSettings.parse(settings)
     weeks, target = _target_weeks(extract, config, events)
+    captured, period = extract.captured_at.date(), extract.order_period
+    customer_rows = _aggregation_observations(extract, config)
+    if current_app.config["APP_ENVIRONMENT"] == "production":
+        # Release the read transaction before fitting, which can take hours.
+        db.session.rollback()
     result = rolling_model_tuning.run_evaluation(
-        weeks, extract.captured_at.date(), config, events, event_types,
-        customer_rows=_aggregation_observations(extract, config), period=extract.order_period,
+        weeks, captured, config, events, event_types, customer_rows=customer_rows, period=period,
     )
     if config.shutdown_zero:
         filled = target.get("shutdown_zero_weeks", [])
@@ -572,9 +962,12 @@ def _rolling_result_for_extract(
         ])
     if hashes() != before:
         raise ValueError("Experiment source files changed during the run; rerun it.")
+    versions = {}
+    if any(tuning_config.base_model(model) == "auto_arima" for model in config.models):
+        versions["pmdarima"] = importlib.metadata.version("pmdarima")
     return {
         "kind": "tuning", "analysis_rules": RULES, "python": platform.python_version(),
         "scikit_learn": weekly_model_comparison.sklearn_version,
-        "statsmodels": weekly_model_comparison.statsmodels_version,
+        "statsmodels": weekly_model_comparison.statsmodels_version, **versions,
         "code_sha256": before, "completed_weeks": len(weeks), "target": target, **result,
     }

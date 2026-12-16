@@ -308,7 +308,7 @@ class ForecastDataDecision(db.Model):
 
 
 class ForecastExperiment(db.Model):
-    """Persist a development comparison and its immutable extract provenance."""
+    """Persist a model experiment and its immutable extract provenance."""
 
     __tablename__ = "forecast_experiments"
 

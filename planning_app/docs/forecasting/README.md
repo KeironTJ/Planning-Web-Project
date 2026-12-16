@@ -84,10 +84,20 @@ The models are in `app/forecasting/model_comparison.py`:
 | Model | Inputs |
 | --- | --- |
 | Same week last year (baseline) | Net GBP in the same financial week a year earlier |
-| SARIMA (1,0,1)(1,1,0,52) | Weekly net GBP history and a shutdown flag |
+| SARIMAX (1,0,1)(1,1,0,52) | Weekly net GBP history and a shutdown flag |
 | Gradient boosting | Week of year, same week last year and a shutdown flag |
-| SARIMA + promotion | As SARIMA, plus a flag for recorded promotion weeks |
+| SARIMAX + promotion | As SARIMAX, plus a flag for recorded promotion weeks |
 | Gradient boosting + promotion | As gradient boosting, plus the promotion flag |
+
+The page labels the statistical model **SARIMA**, but its shutdown and
+promotion flags are exogenous inputs, so the implementation uses SARIMAX.
+Gradient boosting is the supervised machine-learning candidate. Its live
+comparison uses fixed settings (200 trees, depth 2, learning rate 0.05) and
+does not tune them; its inputs do not include recent-week lags or explicit
+recent growth. Its hold-out result describes that implementation, not every
+possible gradient-boosting model. The 12-week DEV-13 hold-out was also reused
+for SARIMAX order selection, so it is development evidence rather than an
+untouched final test. See the [method interpretation and report guidance](approach.md#simplified-forecasting-workflow-7-december-2026).
 
 Promotion weeks come from **Promotion** events in the Business calendar (any
 scope). The variants are scored and issued alongside the originals.
@@ -121,16 +131,40 @@ elsewhere. Production needs the packages in `requirements-forecasting.txt`
 (installed by `deploy.sh`) and local sales orders back to 1 January 2021:
 the comparison needs at least two years plus 12 weeks. Backfill once with
 `flask epicor sync sales_closed -p OrderDateFrom=2021-01-01 -p OrderDateTo=<today>`
-if the production database does not hold that history. Research experiments,
-tuning and the archived `P1-GBP-weekly-v1` cohort stay development-only.
+if the production database does not hold that history. The archived
+`P1-GBP-weekly-v1` cohort and legacy comparisons stay development-only.
+Rolling research on LIVE extracts uses the [research worker](#live-research-worker).
 
-The project's core deliverable is the hold-out comparison in step 4. Issuing
-and monitoring are the lightweight follow-on that checks the chosen model as
-real weeks complete.
+The report should use the hold-out and rolling research comparisons to explain
+which model families and settings were tested, how selection was separated
+from evaluation, and what the evidence does and does not establish. Issuing
+and monitoring add prospective evidence as real weeks complete.
 
-Earlier research tools (Model research, the frozen `P1-GBP-weekly-v1`
-cohort and its issued history, and Product categories) are under **Archive**.
-Their issued entries are retained and still appear in monitoring.
+**Model research** is available in DEV and LIVE. The frozen
+`P1-GBP-weekly-v1` cohort, issued forecast history and Product categories
+remain under **Archive**. Historical experiment results are retained; they
+are evidence, not automatically selected production settings.
+
+The **Model research** page runs top to bottom:
+
+1. **How to use model research** shows the evaluation design and the sealed
+   final-test window for the selected extract.
+2. **Research queue** lists the running and waiting runs. Waiting runs can be
+   cancelled.
+3. **Experiment log** lists every run with its purpose, status and decision.
+4. The selected run opens with **Would changing the live forecast help?**:
+   the best live replica (champion), the best challenger and their paired
+   WAPE difference with its interval.
+5. **New experiment** has these steps:
+   1. Purpose: Explore (before the sealed window) or Confirm (on it).
+   2. Models: the locked core, then your saved configurations.
+   3. Inputs.
+   4. Evaluation design, with a timeline.
+   5. Run size: fit budget and **Check run size**.
+
+   Advanced customer and target options are collapsed. Submitting while a run
+   is active queues the new run. The live Weekly forecast and the frozen
+   cohort are unaffected.
 
 Monitoring opens on **Weekly forecast** when available, defaulting to the
 current-week forecast issued Monday (0 days before the target week). Choose a
@@ -158,18 +192,30 @@ and `same-week-last-year` methods. After applying the forecast-summary
 migration, run `python manage.py cache-forecast-run-summaries --dry-run`,
 then without `--dry-run`, to backfill display summaries for older research
 runs.
-The desired business accuracy is within 10% of actual for each nonzero-actual
-week. At the matching retrospective lead, Combined met it in 36.8% of weeks, so
-the cohort's acceptance is at least 35% at the seven-day lead and no fewer such
-weeks than the benchmark. Over- and under-forecasting are treated as equally
-costly, with a guardrail that Combined's absolute bias is no greater than the
-benchmark's. These decisions and the completed stage review are recorded in
-the [Project 1 completion review](approach.md#project-1-completion-review-7-december-2026)
-and the [first test contract](approach.md#prospective-evaluation-first-test-contract).
-The Finance reconciliation is reference validation of the GBP basis, not an
+
+The live `Weekly forecast` evaluation uses the **7-day lead** to compare the
+base SARIMAX model (labelled SARIMA in the app) with the same-week-last-year
+baseline. The apprenticeship report uses the 12-week development hold-out as
+its core retrospective comparison and reports live results separately
+through its evidence cut-off in March to June 2027. The hold-out was reused
+for model-order selection; it is not an untouched final test. The report
+records whether base SARIMAX had lower WAPE, no greater absolute bias, and at
+least 35% of nonzero-actual weeks within 10%. A full year is useful for later
+business review, not required for the report. The full eligibility rules and
+evaluation protocol are in the
+[live prospective evaluation](approach.md#prospective-evaluation-live-weekly-forecast-16-december-2026).
+These criteria are recorded for evaluation; Monitoring reports results but
+does not automatically pass or fail the cohort.
+
+The separate 35% acceptance threshold at the seven-day lead, including the
+no-fewer-weeks-than-baseline condition, belongs only to the archived
+`P1-GBP-weekly-v1` cohort. Its decisions and the completed stage review are
+recorded in the [Project 1 completion review](approach.md#project-1-completion-review-7-december-2026)
+and [archived first test contract](approach.md#prospective-evaluation-first-test-contract-archived-p1-cohort).
+Finance reconciliation is reference validation of the GBP basis, not an
 agreed additional sign-off requirement or a restriction on issuing and
-monitoring the cohort. Operational adoption remains a separate business
-decision from completing the shadow evaluation.
+monitoring the live cohort. Operational adoption remains a separate business
+decision.
 
 The browser will support:
 
@@ -317,7 +363,7 @@ Each rolling run on **Modelling experiments** is a recorded experiment:
 The main controls focus on the question, horizon, total architecture and
 previous-week hypothesis. **Advanced modelling and data controls** retains
 training/tuning/evaluation dates, windows, cadence, budgets, other model and
-feature variants, recorded events, JSON candidate grids and alternative
+feature variants, recorded events, model configurations and alternative
 selected-customer/group targets. An alternative target forecasts only that
 selection, not a rebuilt company total; summed total comparisons must be off.
 Missing company weeks stay unavailable in either mode. For total architectures,
@@ -472,7 +518,8 @@ Open **AI Tools > Model Experiments** and choose a saved extract. Users with
 `view_planning` can view saved runs; starting one also requires
 `manage_planning`. Apply the database migration and install the optional
 forecasting requirements in the development application's environment before
-starting a run. Starting experiments is disabled in production.
+starting a run. This legacy comparison is disabled in production; use
+**Model research** for rolling experiments.
 
 The comparison uses all completed financial weeks in the saved extract and
 the same modelling calculations as the CLI history comparison below. Choose a
@@ -544,20 +591,57 @@ labelling. Bank holidays may affect order entry but do not establish coverage;
 confirm the relevant calendar before testing holiday/working-day features.
 This review applies neither zero filling nor bank-holiday adjustments.
 
+### LIVE research worker
+
+DEV verifies software changes using the local runner. In LIVE, users with
+`view_planning` can read results. Existing planning managers (`manage_planning`
+as well) can check run sizes, queue rolling experiments, cancel waiting runs,
+record decisions and shortlist configurations. Only extracts labelled `LIVE`
+are eligible. DEV runs and shortlists are not copied into LIVE.
+
+On the Linux host, first pull the updated [deployment script](../../../deploy.sh).
+Check that `planning.service` specifies a non-root `User` and that this account
+can read `planning_app/.env` with the same production database and application
+settings as the web service. Settings defined only in the web unit are not
+inherited. From the repository root, with deployment privileges:
+
+```bash
+./deploy.sh --install-research --no-logs
+systemctl status planning-research.service
+journalctl -u planning-research.service -n 50
+```
+
+The install option writes and enables the systemd unit. Subsequent normal
+deployments restart it if enabled. Use systemd drop-ins for local limits.
+The service runs `flask --app wsgi:app forecast-research-worker` with
+`FLASK_ENV=production`, not another HTTP server or scheduler. It polls the
+existing database queue every ten seconds when idle. No schema change is
+needed. One fit job runs at a time, at lower CPU priority with a one-core
+quota. The web app still validates inputs and estimates work. The processes
+share the host's RAM, disk and database; check utilisation before large runs.
+
+To verify, queue a small Explore run on a LIVE extract. Check that it moves
+from waiting to running to completed and that the issued log is unchanged.
+Without a worker, jobs stay queued; check the service and logs above.
+Deploy between jobs: a normal service stop interrupts the current experiment
+and marks it failed for resubmission. Waiting jobs survive. After a hard
+crash the existing six-hour stale-run check releases the slot. Neither
+shortlisting nor completing an experiment changes Monday issuance.
+
 ### Configurable rolling tuning
 
-From **Compare models**, select a saved extract and open **Tune models**.
+Open **AI Tools > Model research** on a saved extract.
 New runs use a configurable rolling evaluation, not the original fixed
-December experiment. Starting a run requires `manage_planning`; it remains
-disabled in production and shares the one-experiment lock.
+December experiment. Starting a run requires `manage_planning` and uses the
+one-experiment queue.
 
 Controls include earliest training date, first tuning origin, evaluation
 start/end, expanding or fixed-length training history, forecast horizon and
 retraining interval (both 1-13 weeks), models/features, WAPE or MAE selection,
 parameter candidate lists and a maximum fit budget. The default uses 2021
 onwards for training, 2023 onwards for tuning origins, and 2024 through the
-extract's latest completed week for evaluation, with four-week forecasts
-and retraining every four weeks. Dates remain editable for other extracts.
+week before the sealed window for evaluation, with 12-week forecasts and
+retraining every four weeks. Confirmation uses the sealed 26 weeks.
 
 For each evaluation **calendar year**, select parameters on earlier rolling
 forecast blocks that finish strictly before that year's evaluation begins.
@@ -568,14 +652,70 @@ parameter selection can also use those earlier years. This is a retrospective
 development exercise, not an untouched final holdout. Early years provide
 training history rather than in-sample performance claims.
 
-Parameter search is editable JSON under **Parameter search (advanced)**.
-Lists form a Cartesian grid, limited to 32 combinations per model, with the
-first combination serving as that run's configured default comparator.
-Boosting feature variants share the grid and fixed random seed 42. The
-user's fit budget is capped at 10,000 fits and is checked conservatively
-before queuing; ARIMA and larger grids can still be slow. The interface
-preserves submitted controls and reports invalid dates, unsupported event
-features or excessive work without creating a failed background run.
+Step **2. Models** separates what is fixed from what is being tested.
+
+- **Core models** are locked and always run: previous week, recursive
+  four-week mean, same week last year, the live SARIMA and live gradient
+  boosting specifications, and the derived growth and combined methods.
+  Research refits the live specifications as fixed candidates on historical
+  origins. These are replicas, not the actual forecasts issued at the time.
+- **Your model configurations** are the challengers. Choose a type under
+  **Add model** (gradient boosting, SARIMA/SARIMAX, Auto ARIMA, linear
+  regression or ARIMA), name it, set its values and **Save configuration**.
+  Saved configurations appear in a review table with their settings and
+  candidate count; **Edit**, **Duplicate** or **Delete** any of them before
+  running. Several configurations of the same type are separate methods
+  (saved as `sarimax#1`, `sarimax#2`, ...) and are scored side by side under
+  their own names.
+- Each setting holds one value or a short list. One value everywhere is a
+  **fixed** configuration, scored as it stands. Several values make a
+  **tuned** configuration: the Cartesian grid is searched on earlier rolling
+  weeks only, then the winner is scored. Steppers, **Add value** and
+  **Spread** (evenly spaced values between two limits) edit the lists, limited
+  to 8 values per setting and 32 combinations per configuration. All boosting
+  configurations use the fixed random seed 42.
+
+**Shortlisting for live consideration.** Below a completed rolling run's
+scorecard, enter a reason and choose **Shortlist** for an individual scored
+configuration. The shared shortlist for this environment in **2. Models** links to
+the source run, including its target, inputs and evaluation weeks. Unlike
+**Revise**, it adds just one model to the current draft:
+
+- **Use original recipe** restores the candidate lists for fresh tuning.
+- **Use final settings** fixes each parameter at the last evaluation fold's
+  selection. The displayed source WAPE and MAE belong to the rolling recipe,
+  not an independent test of that fixed choice. Auto ARIMA still searches
+  orders within the fixed limits.
+
+Review the inputs and dates, then **Save configuration**. Do not backtest a
+fixed choice as unseen evidence on weeks that informed its selection. A new
+extract can overlap earlier evaluation weeks. Remove a shortlist entry on its
+source run; this does not delete scores, change decisions or promote a model.
+
+**Auto ARIMA** (pmdarima 2.1.1) searches non-seasonal ARIMA orders by stepwise
+AIC, AICc or BIC at every refit, up to the maximum p, d and q you set. The
+annual cycle enters as Fourier sine/cosine pairs on the financial-year
+position, alongside the shutdown and promotion flags used by SARIMAX; a full
+52-week seasonal auto search was too slow for rolling refits. The orders
+chosen for the next forecast are saved with the run. Each fit takes seconds,
+so keep the retraining cadence coarse while exploring.
+
+Results compare the best live replica with the best research alternative
+on identical weeks. Use **Explore** to choose a challenger, then record the
+choice before a **Confirm** run. The experiment log flags overlapping
+evaluation ranges across extracts, including queued and running experiments.
+A new extract may reuse most of the same weeks, and the absence of a log
+entry cannot rule out earlier work outside the application. Treat choosing
+the best result on the confirmation weeks as further selection, not an
+independent test. Older runs saved one shared `boosting`
+grid or searched the live models directly; **Revise** converts those searches
+into configurations so the core stays locked. The generated settings JSON is
+saved with the run and shown under step 2 for the report appendix. The fit
+budget is capped at 10,000 fits and is checked conservatively before
+queuing; SARIMAX, Auto ARIMA and larger grids can still be slow. The
+interface preserves submitted controls and reports invalid dates,
+unsupported event features or excessive work without creating a failed
+background run.
 
 Previous week, recursive four-week mean and **same financial week last year**
 are evaluated on the same origin-target pairs as every successful model.
@@ -605,8 +745,9 @@ Settings, candidate scores, origin-target predictions, exclusions, events,
 source hashes and package versions are saved with the run; fitted models
 are not. Existing runs retain their original format and results.
 
-To test shutdowns, select both **Gradient boosting + seasonal cycle** and
-**Gradient boosting + business events**, then enable recorded shutdowns.
+To test shutdowns, add gradient boosting configurations with the
+**seasonal cycle** and **business events** inputs, then enable recorded
+shutdowns.
 Review the shutdown and year/lead breakdowns as well as overall WAPE.
 Each selected event type needs historical training examples before selection
 in every evaluation fold. A future promotion alone cannot establish its
@@ -624,11 +765,11 @@ an automatic application of customer transfer/exit dates.
 For a first bounded comparison:
 
 1. Keep the existing training, tuning, evaluation, horizon and cadence settings.
-2. Select only **Gradient boosting + seasonal cycle** as the company model.
-3. Choose that same method in the customer comparison dropdown.
-4. Start with boosting candidates `n_estimators: [30, 100]`,
-   `learning_rate: [0.05]`, `max_depth: [2]`, `min_samples_leaf: [3]`.
-   Keep the JSON lists; the fixed random seed is added automatically.
+2. Add a gradient boosting configuration with the **seasonal cycle** inputs.
+3. Choose that configuration in the customer comparison dropdown; it is also
+   scored company-wide, so the summed total is compared like for like.
+4. In its editor, start with trees 30 and 100, learning rate 0.05, depth 2 and
+   minimum leaf 3 (the defaults). The fixed random seed is added automatically.
 5. Use a sufficient fit budget (for example 4,000 with the default dates and
    four-week cadence); the preflight reports the exact conservative bound.
    Compare **Top five + remainder (sum)** with the tuned company model and

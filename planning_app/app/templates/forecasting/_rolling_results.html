@@ -1,6 +1,9 @@
-{% set customer_label = 'Top five + remainder (sum)' if result.settings.get('customer_limit', 5) == 5 else 'Customer-level total' %}
+{% from "forecasting/_design_timeline.html" import design_timeline %}
+{% set customer_limit = result.settings.get('customer_limit', 5) %}
+{% set customer_label = 'Top five + remainder (sum)' if customer_limit == 5 else ('Top ' ~ customer_limit ~ ' + remainder (sum)' if customer_limit else 'All prior-known customers (sum)') %}
 {% set names = dict(configurable_models, previous_week='Previous week', four_week_mean='Four-week average', seasonal_naive='Same financial week last year', customer_sum=customer_label, customer_group_sum='Customer-group total') %}
 {% set _ = names.update(derived_methods | default({})) %}
+{% if method_labels is defined %}{% set _ = names.update(method_labels(result.settings)) %}{% endif %}
 {% set summary = summaries.get(run.id) %}
 {% set methods = summary.display_methods if summary else [] %}
 {% set target = result.get('target', {'scope': 'company', 'keys': []}) %}
@@ -10,6 +13,45 @@
   {% if result.settings.get('question') %}<p class="mb-2"><strong>Question:</strong> {{ result.settings.question }}</p>{% endif %}
   <p class="small mb-2"><strong>Target:</strong> {{ target_scopes.get(target.scope, 'Whole company') }} weekly net GBP{% if target['keys'] %} &mdash; {{ target['keys'] | join(', ') }}{% endif %}{% if target.get('share_of_company') %} ({{ '{:.1f}'.format(target.share_of_company | float) }}% of usable company net GBP){% endif %}.
     Horizon {{ result.settings.horizon }} weeks.</p>
+  {% set purpose = result.settings.get('purpose') %}
+  {% set is_cohort = run is defined and run and sealed is defined and run.id in sealed.cohort %}
+  {% set sealed_test = result.get('sealed_test') %}
+  <p class="small mb-2"><span class="badge {{ 'text-bg-dark' if purpose == 'confirm' else 'text-bg-secondary' }}">{{ 'Frozen cohort' if is_cohort else purposes.get(purpose, 'Saved before the sealed final test') }}</span>
+    Evaluation {{ result.settings.evaluation_start | uk_date }}&ndash;{{ result.settings.evaluation_end | uk_date }}.
+    {% if purpose == 'confirm' %}
+      {% set prior_overlaps = sealed.overlaps | selectattr('id', 'lt', run.id) | map(attribute='id') | list %}
+      {% set saved_overlaps = sealed_test.get('earlier_runs', []) if sealed_test else [] %}
+      {% set overlap_ids = (prior_overlaps + saved_overlaps) | unique | sort %}
+      {% if overlap_ids %}<span class="text-warning">Earlier runs {{ overlap_ids | join(', ') }} have overlapping evaluation ranges. Do not treat previously evaluated weeks as independent evidence.</span>{% endif %}
+      Confirmatory evidence depends on choosing the challenger before examining these weeks, including evidence outside this log.
+    {% elif is_cohort %}Frozen live specification for the prospective cohort; it selects nothing, so it does not count against the sealed test.
+    {% elif purpose == 'explore' %}Exploratory: use it to shortlist; confirm any change on the sealed window.
+    {% else %}This run predates the sealed window and may include weeks now reserved for confirmation.{% endif %}</p>
+  {{ design_timeline(result.settings, {'start': sealed_test.start, 'end': sealed_test.end} if sealed_test else none) }}
+  {% if headline %}
+  {% set champion = headline.champion %}{% set challenger = headline.challenger %}{% set interval = headline.interval %}
+  <div class="border border-primary-subtle rounded p-3 my-3" id="champion-challenger">
+    <h3 class="h6">Would changing the live forecast help?</h3>
+    <div class="row row-cols-1 row-cols-md-3 g-3 mb-2">
+      <div class="col"><div class="small text-muted">Live champion (best live method here)</div><div class="fw-semibold">{{ headline.champion_label }}</div><div class="fs-5">{{ pct(champion.wape) }} <span class="small text-muted">weekly WAPE</span></div></div>
+      <div class="col"><div class="small text-muted">Best challenger</div>{% if challenger %}<div class="fw-semibold">{{ names.get(challenger.model, challenger.model) }} <span class="small text-muted fw-normal">{{ challenger.variant }}</span></div><div class="fs-5">{{ pct(challenger.wape) }} <span class="small text-muted">weekly WAPE</span></div>{% else %}<div class="text-muted">None: select a non-live model or a grid that differs from live.</div>{% endif %}</div>
+      <div class="col"><div class="small text-muted">Challenger &minus; champion, paired weeks</div>{% if interval and interval.difference is not none %}<div class="fs-5 {{ 'text-success' if headline.verdict == 'challenger' else 'text-danger' if headline.verdict == 'champion' else '' }}">{{ '{:+.1f} pp'.format(interval.difference) }}</div><div class="small text-muted">{% if interval.ci_low is not none %}95% interval [{{ '{:+.1f}'.format(interval.ci_low) }}, {{ '{:+.1f}'.format(interval.ci_high) }}] &middot; {% endif %}{{ interval.target_weeks }} weeks / {{ interval.pairs }} pairs</div>{% else %}<div class="text-muted">?</div>{% endif %}</div>
+    </div>
+    <p class="mb-1"><strong>{{ {
+      'challenger': 'The challenger is better on these weeks: the whole interval is below zero.',
+      'champion': 'The live method is better on these weeks: the whole interval is above zero.',
+      'unclear': 'No clear difference: the interval includes zero, so keep the live method.',
+      'too_short': 'Too few shared target weeks for an interval (16 needed). Treat the difference as indicative only.',
+      'none': 'Nothing to challenge the live method in this run.',
+    }[headline.verdict] }}</strong>
+    {% if headline.verdict == 'challenger' %}{{ 'Confirm it on the sealed window before proposing a live change.' if purpose != 'confirm' else 'Record the decision; a live change needs a reviewed code change and a new cohort name.' }}{% endif %}</p>
+    {% set live_models = headline.live | map(attribute='model') | list %}
+    <p class="small text-muted mb-0">Live methods in this run: {% for item in headline.live %}{{ item.label }}{% if not loop.last %}, {% endif %}{% endfor %}.
+      {% if live_models | length > 1 %}Default variants reproduce the issued specification{% if headline.unchanged %}, and tuning kept the live settings for {% for key in headline.unchanged %}{{ names.get(key, key) }}{% if not loop.last %}, {% endif %}{% endfor %}{% endif %}.
+      {% else %}Add SARIMA or live-specification boosting to compare with every live method.{% endif %}
+      Research refits the live methods on the same origins as every challenger, so differences are like for like{% if 'sarimax' in live_models %}; research SARIMAX scales GBP before fitting and rejects non-converged fits, which live does not{% endif %}.</p>
+  </div>
+  {% endif %}
   {% if summary and summary.winner %}
   {% set winner = summary.winner %}
   <div class="row row-cols-1 row-cols-sm-2 row-cols-xl-3 g-3 ai-metrics mb-3">
@@ -62,6 +104,31 @@
   </div></details>
   {% endif %}
 </div></section>
+{% if can_run and can_manage and shortlist_options is defined %}
+{% set options = shortlist_options(result) %}
+{% if options %}
+<section class="card mb-3" id="shortlist-run"><div class="card-body">
+  <h2 class="h5">Shortlist a configuration from run {{ run.id }}</h2>
+  <p class="small text-muted">Save a candidate for testing across extracts in this environment. Scores describe the rolling procedure, not a separate test of the final settings. Nothing is issued.</p>
+  {% for key, item in options.items() %}
+  {% set saved = result.get('shortlist', {}).get(key) %}
+  <form method="post" class="d-flex flex-wrap gap-2 align-items-center border-top py-2" action="{{ url_for('forecasting.experiment_shortlist', run_id=run.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="model" value="{{ key }}">
+    <div class="me-auto"><strong>{{ item.name }}</strong><div class="small">Tuned WAPE {{ pct(item.wape | float) if item.wape is not none else 'unavailable' }} &middot; MAE {{ item.mae }}</div></div>
+    {% if saved %}
+    <span class="small text-break">Shortlisted: {{ saved.reason }}</span>
+    <button class="btn btn-sm btn-outline-secondary" name="action" value="remove">Remove from shortlist</button>
+    {% else %}
+    <div><input class="form-control form-control-sm" name="reason" aria-label="Why shortlist {{ item.name }}?" placeholder="Why test this again?" required maxlength="500"></div>
+    <button class="btn btn-sm btn-outline-primary" name="action" value="save">Shortlist</button>
+    {% endif %}
+  </form>
+  {% endfor %}
+  <a class="small" href="#model-builder-fieldset">Reuse shortlisted models in step 2</a>
+</div></section>
+{% endif %}
+{% endif %}
 {% if summary and result.get('review_periods') %}
 <section class="card mb-3" aria-labelledby="review-periods-title"><div class="card-body">
   <h2 class="h5" id="review-periods-title">Review periods</h2>
@@ -83,14 +150,16 @@
   <p>Training from {{ result.settings.training_start | uk_date }}; tuning origins from {{ result.settings.tuning_start | uk_date }}.
     Evaluation {{ result.settings.evaluation_start | uk_date }}–{{ result.settings.evaluation_end | uk_date }}.
     {{ result.settings.window | capitalize }} training{% if result.settings.window == 'fixed' %} ({{ result.settings.window_weeks }} weeks){% endif %};
-    horizon {{ result.settings.horizon }} weeks; retrain every {{ result.settings.retrain_every }} weeks.
+    horizon {{ result.settings.horizon }} weeks; evaluate every {{ result.settings.retrain_every }} weeks;
+    tune candidates about every {{ result.settings.get('tuning_retrain_every', 13) }} weeks.
     Company-model selection metric: {{ result.settings.metric | upper }}. Fit upper bound: {{ result.fit_upper_bound }} / {{ result.settings.fit_budget }}.</p>
   <ul class="small text-warning">{% for warning in result.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
   <details><summary>Saved settings, event snapshot and provenance</summary>
     <pre class="small">{{ result.settings | tojson(indent=2) }}</pre>
     <p>Event features: {{ result.event_types | join(', ') if result.event_types else 'Off' }}.</p>
     <ul class="small">{% for event in result.events %}<li>{{ event.name }} ({{ event.event_type }}, {{ event.scope }}{% if event.scope_label %}: {{ event.scope_label }}{% endif %}): {{ event.start | uk_date }}–{{ event.end | uk_date }}; known from {{ event.known_from | uk_date if event.known_from else 'unknown' }}; recorded {{ event.created_at }} UTC.</li>{% else %}<li>No active events recorded when requested.</li>{% endfor %}</ul>
-    <p class="small">Extract SHA-256: <code class="text-break">{{ run.extract_hash }}</code><br>{{ result.analysis_rules }} &middot; Python {{ result.python }} &middot; scikit-learn {{ result.scikit_learn }} &middot; statsmodels {{ result.statsmodels }}</p>
+    <p class="small">Extract SHA-256: <code class="text-break">{{ run.extract_hash }}</code><br>{{ result.analysis_rules }} &middot; Python {{ result.python }} &middot; scikit-learn {{ result.scikit_learn }} &middot; statsmodels {{ result.statsmodels }}{% if result.pmdarima %} &middot; pmdarima {{ result.pmdarima }}{% endif %}</p>
+    {% if result.fitted_orders %}<p class="small">Auto ARIMA orders (p, d, q) chosen for the next forecast: {% for key, order in result.fitted_orders.items() %}{{ names.get(key, key) }} ({{ order | join(', ') }}){% if not loop.last %}; {% endif %}{% endfor %}. Each evaluation refit chooses its own order on prior data only.</p>{% endif %}
     <ul class="small">{% for name, digest in result.code_sha256.items() %}<li>{{ name }}: <code class="text-break">{{ digest }}</code></li>{% endfor %}</ul>
   </details>
   <details><summary>Excluded origins/targets ({{ result.excluded | length }})</summary><ul class="small">{% for item in result.excluded %}<li>Origin {{ item.origin }}{% if item.target %}, target {{ item.target }}{% endif %}: {{ item.reason }}</li>{% else %}<li>None.</li>{% endfor %}</ul></details>
@@ -186,7 +255,7 @@
 </div></section>
  </details>
 <section class="card mb-3"><div class="card-body">
-  <h2 class="h5">Next development forecasts</h2>
+  <h2 class="h5">{{ 'Research forecasts (not issued)' if live_research else 'Next development forecasts' }}</h2>
   <p class="small text-muted">Forecasts cover whole financial weeks using the latest selected settings. Later inputs use earlier predictions. Ranges show the 80% spread of saved errors at the same lead. Planned-growth scenarios show point values only.</p>
   {% set growth = result.get('growth') %}
   {% if growth %}

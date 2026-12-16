@@ -56,7 +56,9 @@ def create_app(config_class=None) -> Flask:
 
     # --- Register CLI Commands ---
     from .core.epicor_commands import epicor_cli
+    from .forecasting.experiments import research_worker
     app.cli.add_command(epicor_cli)
+    app.cli.add_command(research_worker)
 
     # --- Start Background Scheduler ---
     from .core.scheduler import init_scheduler

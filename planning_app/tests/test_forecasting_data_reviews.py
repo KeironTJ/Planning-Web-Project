@@ -3030,7 +3030,7 @@ def test_ai_tools_workflow_header_tracks_stage_and_preserves_extract(
     eda = f"/ai-tools/eda/{extract.id}"
     for path, current, has_context in (
         ("/ai-tools/dashboard", "Overview", False),
-        ("/ai-tools/forecast", "4. Forecast", True),
+        ("/ai-tools/forecast", "5. Live forecast", True),
         ("/ai-tools/business-events", "3. Business calendar", False),
         (PAGE, "1. Data &amp; checks", False),
         ("/ai-tools/models", "Product categories", False),
@@ -3042,9 +3042,9 @@ def test_ai_tools_workflow_header_tracks_stage_and_preserves_extract(
         (saved + "/weeks/1", "2. Explore intake", True),
         (saved + "/time-patterns", "2. Explore intake", True),
         (saved + "/features", "2. Explore intake", True),
-        (f"/ai-tools/workflow/experiments?extract_id={extract.id}", "Model research", True),
+        (f"/ai-tools/workflow/experiments?extract_id={extract.id}", "4. Model research", True),
         (f"/ai-tools/forecasts/issued?extract_id={extract.id}", "Issued forecast history", True),
-        (f"/ai-tools/forecasts/monitoring?actual_extract_id={extract.id}", "5. Monitoring", True),
+        (f"/ai-tools/forecasts/monitoring?actual_extract_id={extract.id}", "6. Monitoring", True),
     ):
         response = client.get(path)
         assert response.status_code == 200
@@ -3059,7 +3059,7 @@ def test_ai_tools_workflow_header_tracks_stage_and_preserves_extract(
         assert 'aria-current="step"' not in html
         mobile_menu = html.split('aria-label="AI Tools navigation">', 1)[1].split("</nav>", 1)[0]
         assert "Data &amp; checks" in mobile_menu and "Model research" in mobile_menu
-        assert "4. Forecast" in mobile_menu
+        assert "5. Live forecast" in mobile_menu
         assert "Monitoring" in mobile_menu
         if has_context:
             assert 'aria-label="Selected data"' in html

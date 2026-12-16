@@ -33,6 +33,7 @@ FROZEN_SETTINGS = {
     "window_weeks": 104,
     "horizon": 12,
     "retrain_every": 4,
+    "tuning_retrain_every": 4,
     "metric": "wape",
     "fit_budget": 10000,
     "models": [
@@ -61,13 +62,18 @@ FROZEN_SETTINGS = {
     "planned_growth": 9.1,
     "shutdown_zero": True,
     "split_customers": ["5000"],
+    # Research label only; cohort runs bypass the sealed-test rule because they issue, not research.
+    "purpose": "explore",
 }
 COHORT_DATA_START = date(2021, 1, 1)
 
 
 def _canonical(settings: dict) -> str:
+    # Runs saved before the separate parameter-selection cadence used the evaluation cadence;
+    # the research purpose label does not change the forecast.
+    settings = {"tuning_retrain_every": settings.get("retrain_every"), **settings}
     return json.dumps(
-        {key: value for key, value in settings.items() if key not in VARIABLE_SETTINGS},
+        {key: value for key, value in settings.items() if key not in VARIABLE_SETTINGS and key != "purpose"},
         sort_keys=True,
     )
 

@@ -1,10 +1,14 @@
 """Serializable controls for bounded, retrospective rolling experiments."""
 
+import importlib.util
 import json
 import math
-from dataclasses import asdict, dataclass
-from datetime import date
+import re
+from dataclasses import asdict, dataclass, field
+from datetime import date, timedelta
 from itertools import product
+
+from .model_comparison import BOOSTING_PARAMS, SARIMA_ORDER, SARIMA_SEASONAL
 
 
 MODEL_NAMES = {
@@ -17,10 +21,34 @@ MODEL_NAMES = {
     "gradient_boosting_week": "Gradient boosting + financial week",
     "gradient_boosting_seasonal": "Gradient boosting + seasonal cycle",
     "gradient_boosting_events": "Gradient boosting + business events",
+    "sarimax": "SARIMAX (rolling order search)",
+    "gradient_boosting_live": "Gradient boosting (financial week + last year)",
+    "auto_arima": "Auto ARIMA (pmdarima, Fourier seasonality)",
 }
+# Saved configurations of one model type are separate methods keyed "<model>#<n>", e.g. "sarimax#2".
+INSTANCE_KEY = re.compile(r"^([a-z0-9_]+)#([1-9][0-9]?)$")
+# A live model searched with this grid value is locked to its live specification (one fixed candidate).
+LOCKED_GRID = "live"
+MAX_LABEL = 80
+INFORMATION_CRITERIA = ("aic", "aicc", "bic")
 PRIMARY_MODELS = (
     "regression", "gradient_boosting_lag1", "gradient_boosting_lag1_seasonal", "gradient_boosting_lag1_year_start",
+    "sarimax", "gradient_boosting_live",
 )
+# The live Weekly forecast's own settings. The first candidate of each of these models reproduces them, so the
+# "Default" variant is the live specification and every other method challenges it on identical pairs.
+LIVE_SPECIFICATIONS = {
+    "sarimax": {"order": list(SARIMA_ORDER), "seasonal_order": list(SARIMA_SEASONAL), "trend": "n"},
+    "gradient_boosting_live": {"min_samples_leaf": 1, **BOOSTING_PARAMS},
+}
+LIVE_LABELS = {
+    "seasonal_naive": "Same week last year",
+    "sarimax": "SARIMA",
+    "gradient_boosting_live": "Gradient boosting",
+}
+PURPOSES = {"explore": "Exploratory", "confirm": "Sealed confirmation"}
+# Final complete weeks before capture that exploratory runs may not score; see sealed_window().
+SEALED_TEST_WEEKS = 26
 # Always-on methods derived from saved history and model forecasts, with prior-only settings.
 DERIVED_METHODS = {
     "seasonal_growth": "Last year + recent growth",
@@ -36,11 +64,34 @@ AGGREGATION_LEVELS = {
 DEFAULT_SEARCH = {
     "regression": {"fit_intercept": [True, False]},
     "arima": {"order": [[1, 1, 0], [0, 1, 1]], "trend": ["n"]},
+    "sarimax": {
+        "order": [[1, 0, 1], [1, 1, 1], [1, 0, 0], [0, 0, 1]],
+        "seasonal_order": [[1, 1, 0, 52]], "trend": ["n"],
+    },
     "boosting": {
         "n_estimators": [30, 100], "learning_rate": [0.05],
         "max_depth": [2], "min_samples_leaf": [3],
     },
+    "auto_arima": {
+        "max_p": [2], "max_d": [1], "max_q": [2], "fourier_terms": [2], "information_criterion": ["aic"],
+    },
 }
+# The research form's starting point: live methods locked as the core, plus saved configurations to challenge them.
+CORE_MODELS = ("sarimax", "gradient_boosting_live")
+DEFAULT_MODELS = (
+    *CORE_MODELS, "sarimax#1", "regression#1", "gradient_boosting_lag1#1",
+    "gradient_boosting_lag1_seasonal#1", "gradient_boosting_lag1_year_start#1",
+)
+DEFAULT_MODEL_SEARCH = {
+    **{model: LOCKED_GRID for model in CORE_MODELS},
+    "sarimax#1": DEFAULT_SEARCH["sarimax"],
+    "regression#1": DEFAULT_SEARCH["regression"],
+    **{
+        f"{model}#1": DEFAULT_SEARCH["boosting"]
+        for model in ("gradient_boosting_lag1", "gradient_boosting_lag1_seasonal", "gradient_boosting_lag1_year_start")
+    },
+}
+DEFAULT_MODEL_LABELS = {"sarimax#1": "SARIMA order search"}
 MAX_FITS = 10000
 TARGET_SCOPES = {
     "company": "Whole company",
@@ -68,6 +119,7 @@ class RollingSettings:
     window_weeks: int
     horizon: int
     retrain_every: int
+    tuning_retrain_every: int
     metric: str
     fit_budget: int
     models: tuple[str, ...]
@@ -83,7 +135,8 @@ class RollingSettings:
     planned_growth: float | None = None
     shutdown_zero: bool = False
     split_customers: tuple[str, ...] = ()
-
+    purpose: str = "explore"
+    model_labels: dict = field(default_factory=dict)
     @classmethod
     def parse(cls, values) -> "RollingSettings":
         def integer(key: str, minimum: int, maximum: int, default="") -> int:
@@ -109,14 +162,19 @@ class RollingSettings:
         if values.get("metric") not in ("wape", "mae"):
             raise ValueError("Choose WAPE or MAE for parameter selection.")
         models = values.get("models", [])
-        if not isinstance(models, (list, tuple)) or not models or any(key not in MODEL_NAMES for key in models):
+        if not isinstance(models, (list, tuple)) or not models or any(not valid_model_key(key) for key in models):
             raise ValueError("Select at least one supported model.")
         models = tuple(dict.fromkeys(models))
-        if "gradient_boosting_events" in models and "gradient_boosting_seasonal" not in models:
+        bases = {base_model(key) for key in models}
+        if "gradient_boosting_events" in bases and "gradient_boosting_seasonal" not in bases:
             raise ValueError("Include seasonal boosting as the event-free comparator for business events.")
+        if "auto_arima" in bases and importlib.util.find_spec("pmdarima") is None:
+            raise ValueError("Auto ARIMA needs the pmdarima package: install requirements-forecasting.txt.")
         segmentation_model = values.get("segmentation_model", "")
         if not isinstance(segmentation_model, str) or (
-            segmentation_model and (segmentation_model not in SEGMENTATION_MODELS or segmentation_model not in models)
+            segmentation_model and (
+                base_model(segmentation_model) not in SEGMENTATION_MODELS or segmentation_model not in models
+            )
         ):
             raise ValueError("Choose a supported customer forecasting model and include its company-wide comparator.")
         legacy_customers = "aggregation_levels" not in values and bool(segmentation_model)
@@ -133,8 +191,11 @@ class RollingSettings:
             search = json.loads(raw_search) if isinstance(raw_search, str) else raw_search
         except json.JSONDecodeError as exc:
             raise ValueError(f"Parameter search must be valid JSON: {exc.msg}.") from exc
-        if not isinstance(search, dict) or set(search) - set(DEFAULT_SEARCH):
-            raise ValueError("Parameter search supports regression, arima and boosting objects only.")
+        if not isinstance(search, dict) or any(
+            key not in DEFAULT_SEARCH and not valid_model_key(key) for key in search
+        ):
+            raise ValueError("Parameter search supports model or regression, ARIMA, SARIMAX and boosting grids only.")
+        model_labels = _model_labels(values.get("model_labels", {}), models)
         name = _text(values.get("name", ""), "Experiment name", 120)
         question = _text(values.get("question", ""), "Business question", 1000)
         scope = values.get("scope") or "company"
@@ -167,32 +228,46 @@ class RollingSettings:
             raise ValueError(f"Forecast no more than {MAX_SPLIT_CUSTOMERS} customers separately.")
         if split_customers and scope != "company":
             raise ValueError("A split forecast rebuilds the whole-company total. Use it with a whole-company target.")
+        purpose = values.get("purpose") or "explore"
+        if purpose not in PURPOSES:
+            raise ValueError("Choose an exploratory run or a sealed confirmation.")
         config = cls(
             *dates, values["window"], integer("window_weeks", 52, 520),
             integer("horizon", 1, 13), integer("retrain_every", 1, 13),
+            # Runs saved before this setting selected parameters on every evaluation-cadence origin.
+            integer("tuning_retrain_every", 1, 52, str(values.get("retrain_every", "4"))),
             values["metric"], integer("fit_budget", 1, MAX_FITS), models, search, segmentation_model,
             name, question, scope, scope_keys, parse_review_periods(values.get("review_periods", [])),
             levels, integer("customer_limit", 0, 100, 5 if legacy_customers else 0),
             _planned_growth(values.get("planned_growth")),
             _flag(values.get("shutdown_zero", False), "Shutdown weeks as zero"),
             split_customers,
+            purpose,
+            model_labels,
         )
+        if config.tuning_retrain_every < config.retrain_every:
+            raise ValueError("Parameter-selection cadence cannot be shorter than the evaluation origin cadence.")
         for model in models:
             config.candidates(model)
         return config
 
     def candidates(self, model: str) -> list[dict]:
-        family = "boosting" if model.startswith("gradient_boosting") else model
-        grid = self.search.get(family)
+        family = model_family(model)
+        grid = model_grid(self.search, model)
         allowed = DEFAULT_SEARCH[family]
+        label = self.label(model)
+        if grid == LOCKED_GRID:
+            if model not in LIVE_SPECIFICATIONS:
+                raise ValueError(f"{label}: only the live SARIMA and live boosting models can be locked to live.")
+            return [dict(LIVE_SPECIFICATIONS[model])]
         if not isinstance(grid, dict) or set(grid) != set(allowed):
-            raise ValueError(f"{family}: provide exactly these parameter lists: {', '.join(allowed)}.")
+            raise ValueError(f"{label}: provide exactly these parameter lists: {', '.join(allowed)}.")
         if any(not isinstance(items, list) or not 1 <= len(items) <= 8 for items in grid.values()):
-            raise ValueError(f"{family}: each parameter needs 1 to 8 candidate values.")
+            raise ValueError(f"{label}: each parameter needs 1 to 8 candidate values.")
         total = math.prod(len(items) for items in grid.values())
         if total > 32:
-            raise ValueError(f"{family}: the Cartesian search must not exceed 32 candidates.")
-        result = []
+            raise ValueError(f"{label}: the Cartesian search must not exceed 32 candidates.")
+        result = [dict(LIVE_SPECIFICATIONS[model])] if model in LIVE_SPECIFICATIONS else []
         for combination in product(*(grid[key] for key in grid)):
             params = dict(zip(grid, combination))
             if family == "regression":
@@ -204,6 +279,20 @@ class RollingSettings:
                     and all(type(value) is int and 0 <= value <= 2 for value in order)
                     and params["trend"] == "n"
                 )
+            elif family == "sarimax":
+                order, seasonal_order = params["order"], params["seasonal_order"]
+                valid = (
+                    isinstance(order, list) and len(order) == 3
+                    and all(type(value) is int and 0 <= value <= 2 for value in order)
+                    and isinstance(seasonal_order, list) and len(seasonal_order) == 4
+                    and all(type(value) is int and 0 <= value <= 2 for value in seasonal_order[:3])
+                    and seasonal_order[3] == 52 and params["trend"] == "n"
+                )
+            elif family == "auto_arima":
+                valid = all(
+                    type(params[key]) is int and 0 <= params[key] <= upper
+                    for key, upper in (("max_p", 3), ("max_d", 2), ("max_q", 3), ("fourier_terms", 6))
+                ) and params["information_criterion"] in INFORMATION_CRITERIA
             else:
                 valid = all(
                     type(params[key]) is int and lower <= params[key] <= upper
@@ -216,7 +305,9 @@ class RollingSettings:
                 params["random_state"] = 42
             if not valid:
                 raise ValueError(
-                    f"{family}: invalid parameter values. ARIMA p,d,q must be 0-2 with trend 'n'; "
+                    f"{label}: invalid parameter values. ARIMA p,d,q must be 0-2 with trend 'n'; "
+                    "SARIMAX seasonal p,d,q must be 0-2 with period 52; "
+                    "Auto ARIMA max p and q 0-3, max d 0-2, Fourier pairs 0-6, criterion aic, aicc or bic; "
                     "boosting trees 1-300, depth 1-5, leaf 1-52, rate 0.001-1; intercept must be boolean."
                 )
             if params not in result:
@@ -232,7 +323,105 @@ class RollingSettings:
         values["review_periods"] = [dict(period) for period in self.review_periods]
         values["aggregation_levels"] = list(self.aggregation_levels)
         values["split_customers"] = list(self.split_customers)
+        values["model_labels"] = dict(self.model_labels)
+        if not values["model_labels"]:
+            # Keeps settings saved before named configurations (and the frozen cohort) byte-identical.
+            del values["model_labels"]
         return values
+
+    def label(self, model: str) -> str:
+        return self.model_labels.get(model) or default_label(model, self.search)
+
+
+def base_model(model: str) -> str:
+    match = INSTANCE_KEY.match(model) if isinstance(model, str) else None
+    return match.group(1) if match else model
+
+
+def valid_model_key(model) -> bool:
+    return isinstance(model, str) and base_model(model) in MODEL_NAMES
+
+
+def default_label(model: str, search: dict | None = None) -> str:
+    base = base_model(model)
+    name = MODEL_NAMES.get(base, base)
+    if model in LIVE_LABELS and model_grid(search or {}, model) == LOCKED_GRID:
+        name = f"{LIVE_LABELS[model]} (live specification)"
+    return f"{name} #{model.split('#', 1)[1]}" if base != model else name
+
+
+def method_labels(settings: dict | None) -> dict[str, str]:
+    """Display names for a saved run's model keys, including named configurations."""
+    settings = settings or {}
+    saved = settings.get("model_labels") or {}
+    search = settings.get("search") or {}
+    return {model: saved.get(model) or default_label(model, search) for model in settings.get("models", [])}
+
+
+def _model_labels(raw, models: tuple[str, ...]) -> dict[str, str]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw) if raw.strip() else {}
+        except json.JSONDecodeError as exc:
+            raise ValueError("Model names must be valid JSON.") from exc
+    if not isinstance(raw, dict):
+        raise ValueError("Model names must map each model to a name.")
+    labels, seen = {}, set()
+    for model, value in raw.items():
+        if model not in models:
+            raise ValueError("Name only models that are in the experiment.")
+        label = _text(value, "Model name", MAX_LABEL)
+        if not label:
+            continue
+        if label.casefold() in seen:
+            raise ValueError(f"Model name {label!r} is used twice: give each configuration its own name.")
+        seen.add(label.casefold())
+        labels[model] = label
+    return labels
+
+
+def model_family(model: str) -> str:
+    model = base_model(model)
+    return "boosting" if model.startswith("gradient_boosting") else model
+
+
+def model_grid(search: dict, model: str):
+    """A model's own grid, falling back to its shared family grid (all boosting variants share "boosting")."""
+    if model in search:
+        return search[model]
+    grid = search.get(model_family(model))
+    # "sarimax" is both the core model and the SARIMAX family; its lock does not apply to other configurations.
+    return None if grid == LOCKED_GRID else grid
+
+
+def sealed_window(captured_on: date) -> tuple[date, date]:
+    """The final SEALED_TEST_WEEKS complete Monday-Sunday weeks before the capture week.
+
+    Exploratory runs must finish before this window; a confirmation run scores only inside it.
+    """
+    end = captured_on - timedelta(days=captured_on.weekday() + 1)
+    return end + timedelta(days=1) - timedelta(weeks=SEALED_TEST_WEEKS), end
+
+
+def live_variants(settings: dict, event_types) -> dict[tuple[str, str], str]:
+    """Saved (model, variant) pairs that reproduce a live Weekly forecast method, with display labels."""
+    promotion = " + promotion" if "promotion" in (event_types or ()) else ""
+    variants = {("seasonal_naive", "Baseline"): LIVE_LABELS["seasonal_naive"]}
+    models = settings.get("models", [])
+    search = settings.get("search", {})
+    for model in ("sarimax", "gradient_boosting_live"):
+        if model not in models:
+            continue
+        grid = model_grid(search, model) or {}
+        if grid == LOCKED_GRID:
+            variants[(model, "Default")] = LIVE_LABELS[model] + (promotion if model == "sarimax" else "")
+            continue
+        first = {key: values[0] for key, values in grid.items() if values}
+        # Runs saved before the live specification was always the first candidate only qualify on a match.
+        if model == "sarimax" and first != LIVE_SPECIFICATIONS["sarimax"] and not settings.get("purpose"):
+            continue
+        variants[(model, "Default")] = LIVE_LABELS[model] + (promotion if model == "sarimax" else "")
+    return variants
 
 
 def _planned_growth(raw) -> float | None:

@@ -29,7 +29,7 @@
     <p class="small text-muted">Each Monday: capture that morning's VA05 extract, start one run with the frozen settings on it, then issue both {% for label in cohort_methods.values() %}<code>{{ label }}</code>{{ ' and ' if not loop.last }}{% endfor %} from that run for every forecast week after today. The paired test uses the {{ cohort_leads[0] }}-day lead; {{ cohort_leads[1:] | join(' and ') }}-day leads are reported separately. Changing any frozen setting requires a new, separately named cohort.</p>
     {% if can_manage %}
     {% if not can_run %}
-    <p class="mb-2 text-muted">Model runs are not enabled in this environment.</p>
+    <p class="mb-2 text-muted">This archived cohort is development-only. Use Model research to test configurations on LIVE extracts.</p>
     {% elif not dependencies %}
     <p class="mb-2 text-muted">Install the optional forecasting dependencies before starting a cohort run.</p>
     {% elif latest_extract and extract.id == latest_extract.id %}
@@ -50,7 +50,7 @@
         <td>{{ run.status }}</td>
         <td>{{ run.requested_at | utcfmt('uk-datetime') }}</td>
         <td>{{ run.display_summary.settings.evaluation_end }}</td>
-        <td>{% if can_manage and run.status == 'completed' %}
+        <td>{% if can_manage and can_run and run.status == 'completed' %}
           <form method="post" action="{{ url_for('forecasting.forecast_cohort_issue', run_id=run.id) }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button class="btn btn-outline-primary btn-sm" type="submit">Issue cohort from run {{ run.id }}</button>

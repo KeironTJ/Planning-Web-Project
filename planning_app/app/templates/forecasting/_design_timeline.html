@@ -1,0 +1,15 @@
+{# Evaluation design on one time axis. In the form, forecast_research.js redraws it as dates change. #}
+{% macro design_timeline(settings, sealed, live=false) %}
+<div class="research-timeline mb-2"{% if live %} data-live="1"{% endif %}
+  data-training-start="{{ settings.training_start }}" data-tuning-start="{{ settings.tuning_start }}"
+  data-evaluation-start="{{ settings.evaluation_start }}" data-evaluation-end="{{ settings.evaluation_end }}"
+  {% if sealed %}data-sealed-start="{{ sealed.start }}" data-sealed-end="{{ sealed.end }}"{% endif %}>
+  <div class="research-timeline-bar d-flex rounded overflow-hidden border" style="height: 1.5rem" aria-hidden="true"></div>
+  <p class="small mb-0 mt-1 research-timeline-text">
+    <span class="badge text-bg-secondary">Training only</span> from {{ settings.training_start | uk_date }}
+    &middot; <span class="badge text-bg-info">Parameter selection</span> origins from {{ settings.tuning_start | uk_date }}
+    &middot; <span class="badge text-bg-primary">Evaluation</span> {{ settings.evaluation_start | uk_date }}&ndash;{{ settings.evaluation_end | uk_date }}
+    {% if sealed %}&middot; <span class="badge text-bg-warning">Sealed final test</span> {{ sealed.start | uk_date }}&ndash;{{ sealed.end | uk_date }}{% endif %}
+  </p>
+</div>
+{% endmacro %}

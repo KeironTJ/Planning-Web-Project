@@ -7,13 +7,13 @@ from decimal import Decimal
 import numpy as np
 
 from app.forecasting.evaluation_diagnostics import future_ranges
-from app.forecasting.tuning_config import MODEL_NAMES, RollingSettings, in_review_period
+from app.forecasting.tuning_config import RollingSettings, base_model, in_review_period
 from app.forecasting.customer_forecasting import (
     CustomerSeries, GroupSeries, build_customer_series, build_group_series, build_scoped_weeks,
 )
 from app.forecasting.weekly_intake import IntakeWeek, financial_year, financial_year_start, score_forecasts
 from scripts.weekly_model_tuning import (
-    LOOKBACK, TrainingData, _event_features, _recursive, _training_data, _usable,
+    LOOKBACK, TrainingData, _event_features, _fit, _forecast_fitted, _recursive, _training_data, _usable,
 )
 
 
@@ -127,8 +127,11 @@ def prepare_evaluation(
         raise ValueError("Evaluation must end within the extract's completed weeks, before capture.")
     if not event_types.issubset({"shutdown", "promotion"}):
         raise ValueError("Choose valid event types.")
-    if bool(event_types) != ("gradient_boosting_events" in config.models):
-        raise ValueError("Select the business-event model and at least one event type together.")
+    bases = {base_model(model) for model in config.models}
+    if "gradient_boosting_events" in bases and not event_types:
+        raise ValueError("Select at least one event type for business-event boosting.")
+    if event_types and not {"gradient_boosting_events", "sarimax", "auto_arima"}.intersection(bases):
+        raise ValueError("Select SARIMAX, Auto ARIMA or the business-event boosting model to use event features.")
     by_start = {week.start: week for week in weeks}
     excluded = []
     origins = []
@@ -179,6 +182,14 @@ def prepare_evaluation(
             origin for origin in origins
             if origin.start + timedelta(weeks=config.horizon - 1) < fold_start
         ]
+        if tuning:
+            stride = max(
+                1, (config.tuning_retrain_every + config.retrain_every - 1) // config.retrain_every,
+            )
+            selected = tuning[::stride]
+            if selected[-1] != tuning[-1]:
+                selected.append(tuning[-1])
+            tuning = selected
         if not evaluation:
             excluded.append({
                 "origin": fold_start.isoformat(),
@@ -250,6 +261,9 @@ def prepare_evaluation(
         raise ValueError("The next forecast needs four consecutive usable recent weeks and sufficient training.")
     warnings = [
         "Retrospective single-snapshot development evidence, not an untouched holdout or historical as-of test.",
+        f"Parameter selection samples tuning origins about every {config.tuning_retrain_every} weeks; "
+        f"evaluation origins are generated every {config.retrain_every} weeks. "
+        "The final eligible tuning origin is retained before each evaluation fold.",
         "Recorded event inputs are hindsight-informed; no event recorded does not establish that none occurred.",
         "Targets use the same eligibility for all methods, including the seasonal baseline. Missing values are never filled.",
         "Last year + recent growth scales the same financial week last year by recent weeks' year-on-year ratio "
@@ -678,7 +692,7 @@ def run_evaluation(
                     candidates.append({"settings": params, "error": str(exc)})
             eligible = [candidate for candidate in candidates if "error" not in candidate]
             if not eligible:
-                raise ValueError(f"{fold.year}: no {MODEL_NAMES[model]} candidate completed: {candidates}")
+                raise ValueError(f"{fold.year}: no {config.label(model)} candidate completed: {candidates}")
             winner = min(eligible, key=lambda candidate: Decimal(candidate[config.metric]))
             latest[model] = winner["settings"]
             tuned_tuning[model] = candidate_predictions[str(winner["settings"])]
@@ -801,9 +815,14 @@ def run_evaluation(
         if not targets:
             plan.warnings.append(f"Review period {period['label']} has no evaluated target weeks.")
     starts = [plan.forecast_start + timedelta(weeks=i) for i in range(config.horizon)]
+    fitted_orders = {}
     for model, params in latest.items():
         try:
-            forecasts[model] = _recursive(model, params, plan.forecast_data, starts)
+            fitted = _fit(model, params, plan.forecast_data)
+            forecasts[model] = _forecast_fitted(model, fitted, plan.forecast_data, starts)
+            if base_model(model) == "auto_arima":
+                # Auto ARIMA chooses its own order at every refit; record the one behind the next forecast.
+                fitted_orders[model] = list(fitted.order)
         except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
             errors.append({"model": model, "variant": "Future forecast", "error": str(exc)})
     by_start = {week.start: week for week in weeks}
@@ -848,6 +867,7 @@ def run_evaluation(
         "review_periods": review_periods,
         "excluded": plan.excluded, "errors": errors, "predictions": rows,
         "forecast_settings": latest,
+        **({"fitted_orders": fitted_orders} if fitted_orders else {}),
         "growth": {
             "recent_weeks": derived["growth_weeks"], "recent_factor": factor,
             "planned_percent": config.planned_growth, "combined_partner": derived["partner"],

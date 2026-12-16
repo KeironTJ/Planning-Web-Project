@@ -50,8 +50,9 @@ def quantile(values: list[float], q: float) -> float:
 def paired_block_wape_interval(
     predictions: list[dict], model: str, variant: str, *,
     block_weeks: int = 8, resamples: int = 2000, seed: int = 42,
+    reference: tuple[str, str] = ("seasonal_naive", "Baseline"),
 ) -> dict | None:
-    """Bootstrap candidate-minus-seasonal WAPE on shared origin-target pairs."""
+    """Bootstrap candidate-minus-reference WAPE on shared origin-target pairs (default: seasonal naive)."""
     if block_weeks < 1 or resamples < 1:
         raise ValueError("Block length and resample count must be positive.")
     candidate = {
@@ -61,7 +62,7 @@ def paired_block_wape_interval(
     baseline = {
         (row["origin"], row["target"], row["lead"]): row
         for row in predictions
-        if row["model"] == "seasonal_naive" and row["variant"] == "Baseline"
+        if (row["model"], row["variant"]) == reference
     }
     by_target = {}
     pairs = 0

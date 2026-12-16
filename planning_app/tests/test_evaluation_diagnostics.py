@@ -77,6 +77,20 @@ def test_paired_block_wape_interval_uses_shared_pairs_and_is_deterministic():
     assert interval["resamples"] == 2000
 
 
+def test_paired_block_wape_interval_can_compare_against_the_live_champion():
+    candidate = rows_for([10.0] * 20)
+    live = rows_for([15.0] * 20)
+    for row in candidate:
+        row["model"] = "candidate"
+    for row in live:
+        row.update(model="sarimax", variant="Default")
+
+    interval = paired_block_wape_interval(candidate + live, "candidate", "Tuned", reference=("sarimax", "Default"))
+
+    assert interval["pairs"] == 20 and interval["difference"] == pytest.approx(-5.0)
+    assert paired_block_wape_interval(candidate + live, "candidate", "Tuned") is None
+
+
 def test_paired_block_wape_interval_excludes_unmatched_and_short_series():
     candidate = rows_for([10.0] * 16)
     baseline = rows_for([20.0] * 15)

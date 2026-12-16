@@ -1,3 +1,4 @@
+import math
 from copy import deepcopy
 from dataclasses import replace
 from datetime import date, timedelta
@@ -40,6 +41,22 @@ def test_rolling_training_and_selection_never_use_fold_future_actuals():
     after = rolling.run_evaluation(changed, date(2026, 12, 1), config)
     assert original["selections"][0] == after["selections"][0]
     assert original["scores"] != after["scores"]
+
+
+def test_tuning_cadence_reduces_candidate_origins_but_retains_latest_eligible_origin():
+    weeks = history()
+    dense = configuration(retrain_every=4, tuning_retrain_every=4)
+    sampled = configuration(retrain_every=4, tuning_retrain_every=13)
+    dense_plan = rolling.prepare_evaluation(weeks, date(2026, 12, 1), dense)
+    sampled_plan = rolling.prepare_evaluation(weeks, date(2026, 12, 1), sampled)
+
+    dense_fold, sampled_fold = dense_plan.folds[-1], sampled_plan.folds[-1]
+    assert len(sampled_fold.tuning) < len(dense_fold.tuning)
+    assert sampled_fold.tuning[-1].start == dense_fold.tuning[-1].start
+    assert all(
+        origin.start + timedelta(weeks=sampled.horizon - 1) < date(sampled_fold.year, 1, 1)
+        for origin in sampled_fold.tuning
+    )
 
 
 def test_fixed_window_excludes_older_values_and_seasonal_baseline_uses_financial_week():
@@ -90,6 +107,64 @@ def test_preflight_rejects_work_budget_and_future_only_event_features():
         rolling.prepare_evaluation(history(), date(2026, 12, 1), configuration(evaluation_end="2026-12-31"))
 
 
+def test_sarimax_search_starts_with_production_orders_and_requires_annual_seasonality():
+    config = configuration(models=["sarimax"])
+    candidates = config.candidates("sarimax")
+    assert candidates[0] == {
+        "order": [1, 0, 1], "seasonal_order": [1, 1, 0, 52], "trend": "n",
+    }
+    assert len(candidates) == 4
+
+    search = deepcopy(DEFAULT_SEARCH)
+    search["sarimax"]["seasonal_order"] = [[1, 1, 0, 12]]
+    with pytest.raises(ValueError, match="period 52"):
+        configuration(models=["sarimax"], search=search)
+
+
+def test_sarimax_uses_saved_event_features_and_sets_known_shutdown_forecasts_to_zero(monkeypatch):
+    from scripts import weekly_model_tuning
+
+    start = date(2025, 12, 29)
+    events = (
+        {"event_type": "shutdown", "scope": "all", "start": "2025-12-29", "end": "2026-01-04"},
+        {"event_type": "promotion", "scope": "customer", "start": "2026-01-05", "end": "2026-01-11"},
+    )
+    data = weekly_model_tuning.TrainingData(
+        features=[], targets=[], target_weeks=[], target_starts=[], series=[0.1, float("nan"), 0.3],
+        scale=100.0, last_four=[10.0, 20.0, 30.0, 40.0], events=events,
+        event_types=frozenset({"promotion"}),
+        series_starts=[start - timedelta(weeks=2), start - timedelta(weeks=1), start],
+    )
+    fitted_models = []
+    forecast_features = []
+
+    class FakeFit:
+        mle_retvals = {"converged": True}
+
+        def forecast(self, steps, exog):
+            forecast_features.append(exog)
+            return [0.25] * steps
+
+    class FakeSARIMAX:
+        def __init__(self, endog, exog, **kwargs):
+            self.endog = endog
+            self.exog = exog
+            self.kwargs = kwargs
+            fitted_models.append(self)
+
+        def fit(self, **kwargs):
+            return FakeFit()
+
+    monkeypatch.setattr(weekly_model_tuning, "SARIMAX", FakeSARIMAX)
+    settings = {"order": [1, 0, 1], "seasonal_order": [1, 1, 0, 52], "trend": "n"}
+    prediction = rolling._recursive(
+        "sarimax", settings, data, [date(2025, 12, 29), date(2026, 1, 5)],
+    )
+
+    assert fitted_models[-1].endog.tolist() == [0.1, 0.2, 0.3]
+    assert fitted_models[-1].exog == [[0.0, 0.0], [0.0, 0.0], [1.0, 0.0]]
+    assert forecast_features[-1] == [[1.0, 0.0], [0.0, 1.0]]
+    assert prediction == [0.0, 25.0]
 def test_absent_financial_week_53_is_excluded_not_substituted():
     weeks = history()
     year = next(
@@ -341,8 +416,25 @@ def test_customer_future_component_failure_never_returns_a_partial_sum(monkeypat
     assert any(row["model"] == "customer_sum" for row in result["scores"])
 
 
+def test_each_model_can_tune_its_own_grid_and_falls_back_to_the_shared_family_grid():
+    own = {**DEFAULT_SEARCH["boosting"], "max_depth": [4, 5]}
+    config = configuration(
+        models=["gradient_boosting_lag1", "gradient_boosting_seasonal", "gradient_boosting_live"],
+        search={**DEFAULT_SEARCH, "gradient_boosting_lag1": own},
+    )
+    assert {item["max_depth"] for item in config.candidates("gradient_boosting_lag1")} == {4, 5}
+    assert {item["max_depth"] for item in config.candidates("gradient_boosting_seasonal")} == {2}
+    # The live boosting model keeps the live specification first, then its family grid.
+    assert config.candidates("gradient_boosting_live")[0]["n_estimators"] == 200
+    with pytest.raises(ValueError, match="Gradient boosting \\(previous week\\)"):
+        configuration(models=["gradient_boosting_lag1"], search={"gradient_boosting_lag1": {**own, "max_depth": [9]}})
+    with pytest.raises(ValueError):
+        configuration(search={**DEFAULT_SEARCH, "unknown_model": {}})
+
+
 @pytest.mark.parametrize("changes", [
-    {"horizon": "1.5"}, {"retrain_every": 0}, {"window": "random"}, {"metric": "bias"},
+    {"tuning_retrain_every": 53}, {"window": "random"}, {"metric": "bias"},
+    {"retrain_every": 13, "tuning_retrain_every": 4},
     {"evaluation_start": "2022-01-01"}, {"models": ["unknown"]},
     {"search": {"regression": {"fit_intercept": ["yes"]}}},
     {"search": {**DEFAULT_SEARCH, "boosting": {**DEFAULT_SEARCH["boosting"], "n_estimators": [10000]}},
@@ -629,3 +721,64 @@ def test_run_summary_adds_planning_scorecard_from_saved_predictions():
     for row in rows.values():
         assert row["block_wape"] is not None and row["range_scored"] > 0
         assert 0 <= row["range_hit"] <= 100
+
+def test_saved_configurations_of_one_model_type_are_scored_as_separate_named_methods():
+    from app.forecasting.tuning_config import method_labels
+
+    small = {"n_estimators": [20], "learning_rate": [0.1], "max_depth": [1], "min_samples_leaf": [3]}
+    deeper = {**small, "max_depth": [3]}
+    config = configuration(
+        models=["regression", "gradient_boosting_lag1#1", "gradient_boosting_lag1#2"],
+        search={**deepcopy(DEFAULT_SEARCH), "gradient_boosting_lag1#1": small, "gradient_boosting_lag1#2": deeper},
+        model_labels={"gradient_boosting_lag1#1": "Shallow trees", "gradient_boosting_lag1#2": "Deeper trees"},
+        evaluation_start="2025-01-06", retrain_every=13,
+    )
+    assert config.candidates("gradient_boosting_lag1#2") == [{**{k: v[0] for k, v in deeper.items()}, "random_state": 42}]
+    result = rolling.run_evaluation(history(), date(2026, 12, 1), config)
+    models = {row["model"] for row in result["predictions"]}
+    assert {"gradient_boosting_lag1#1", "gradient_boosting_lag1#2"} <= models
+    shallow = [row["prediction"] for row in result["predictions"] if row["model"] == "gradient_boosting_lag1#1"]
+    deep = [row["prediction"] for row in result["predictions"] if row["model"] == "gradient_boosting_lag1#2"]
+    assert shallow != deep
+    labels = method_labels(config.as_dict())
+    assert labels["gradient_boosting_lag1#1"] == "Shallow trees" and labels["regression"] == "Linear regression"
+
+
+def test_core_lock_unnamed_instances_and_label_rules():
+    from app.forecasting.tuning_config import LIVE_SPECIFICATIONS, live_variants, method_labels
+
+    locked = {**deepcopy(DEFAULT_SEARCH), "sarimax": "live"}
+    # "sarimax" is both the core key and the family key, so its lock must not leak into a configuration.
+    with pytest.raises(ValueError, match="parameter lists"):
+        configuration(models=["sarimax", "sarimax#1"], search=locked)
+    search = {**locked, "sarimax#1": DEFAULT_SEARCH["sarimax"]}
+    config = configuration(models=["sarimax", "sarimax#1"], search=search)
+    assert config.candidates("sarimax") == [LIVE_SPECIFICATIONS["sarimax"]]
+    assert len(config.candidates("sarimax#1")) == 4
+    assert ("sarimax", "Default") in live_variants(config.as_dict(), ())
+    assert method_labels(config.as_dict()) == {
+        "sarimax": "SARIMA (live specification)", "sarimax#1": "SARIMAX (rolling order search) #1",
+    }
+    assert "model_labels" not in config.as_dict()
+    with pytest.raises(ValueError, match="only the live"):
+        configuration(models=["regression"], search={**deepcopy(DEFAULT_SEARCH), "regression": "live"})
+    with pytest.raises(ValueError, match="used twice"):
+        configuration(models=["sarimax#1", "sarimax#2"], model_labels={"sarimax#1": "Mine", "sarimax#2": "mine"})
+    with pytest.raises(ValueError, match="in the experiment"):
+        configuration(models=["regression"], model_labels={"sarimax#1": "Missing"})
+
+
+def test_auto_arima_validates_limits_and_records_the_orders_it_chose():
+    pytest.importorskip("pmdarima", reason="Auto ARIMA needs pmdarima")
+    grid = {"max_p": [1], "max_d": [1], "max_q": [1], "fourier_terms": [2], "information_criterion": ["aic"]}
+    with pytest.raises(ValueError, match="Fourier pairs 0-6"):
+        configuration(models=["auto_arima#1"], search={**deepcopy(DEFAULT_SEARCH), "auto_arima#1": {**grid, "max_p": [4]}})
+    config = configuration(
+        models=["auto_arima#1"], search={**deepcopy(DEFAULT_SEARCH), "auto_arima#1": grid},
+        evaluation_start="2025-07-07", retrain_every=13, tuning_retrain_every=26,
+    )
+    result = rolling.run_evaluation(history(), date(2026, 12, 1), config)
+    forecasts = [float(row["prediction"]) for row in result["predictions"] if row["model"] == "auto_arima#1"]
+    assert forecasts and all(math.isfinite(value) for value in forecasts)
+    order = result["fitted_orders"]["auto_arima#1"]
+    assert len(order) == 3 and order[1] <= 1

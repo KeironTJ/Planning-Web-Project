@@ -62,8 +62,10 @@ from .models import (
     ForecastReleaseAdjustment, ForecastRowExclusion,
 )
 from .experiments import (
-    DECISIONS, dependencies_available, diagnose_run, launch_experiment, record_decision, start_experiment,
-    summarise_run, target_options,
+    DECISIONS, MAX_QUEUED, cancel_queued, champion_challenger, dependencies_available, diagnose_run,
+    dispatch_queue, estimate_rolling, launch_experiment, queue_state, record_decision, sealed_state,
+    research_allowed, research_shortlist, shortlist_options, start_experiment, summarise_run, target_options,
+    update_shortlist,
 )
 from .issued_forecasts import save_issued_forecast
 from .forecast_cohort import (
@@ -80,8 +82,9 @@ from .model_comparison import (
 )
 from .evaluation_diagnostics import paired_block_wape_interval
 from .tuning_config import (
-    AGGREGATION_LEVELS, DEFAULT_SEARCH, DERIVED_METHODS, MODEL_NAMES, PRIMARY_MODELS, SEGMENTATION_MODELS,
-    TARGET_SCOPES,
+    AGGREGATION_LEVELS, CORE_MODELS, DEFAULT_MODEL_LABELS, DEFAULT_MODEL_SEARCH, DEFAULT_MODELS, DEFAULT_SEARCH,
+    DERIVED_METHODS, LIVE_LABELS, LIVE_SPECIFICATIONS, MODEL_NAMES, PRIMARY_MODELS, PURPOSES, SEGMENTATION_MODELS,
+    TARGET_SCOPES, method_labels, sealed_window,
 )
 from .services import (
     get_intake_data_readiness,
@@ -906,11 +909,16 @@ def experiment_tuning():
 
 
 def _tuning_page(form_values=None, extract_id=None):
+    live_research = current_app.config["APP_ENVIRONMENT"] == "production"
+    if not live_research and dependencies_available():
+        # Recover the queue if the previous worker was interrupted before it could hand over.
+        dispatch_queue(current_app._get_current_object())
     extract_id = extract_id if extract_id is not None else request.args.get("extract_id", type=int)
     extract = (
         ForecastDataExtract.query.get_or_404(extract_id) if extract_id is not None
         else ForecastDataExtract.query.order_by(ForecastDataExtract.id.desc()).first()
     )
+    can_run = extract is not None and research_allowed(extract)
     runs = (
         ForecastExperiment.query.options(defer(ForecastExperiment.result))
         .filter_by(extract_id=extract.id).order_by(ForecastExperiment.id.desc()).all()
@@ -943,16 +951,20 @@ def _tuning_page(form_values=None, extract_id=None):
         start = (prediction_page - 1) * SAVED_PREDICTIONS_PER_PAGE
         prediction_rows = saved_predictions[start:start + SAVED_PREDICTIONS_PER_PAGE]
     captured = extract.captured_at.date() if extract else date.today()
-    last_monday = captured - timedelta(days=captured.weekday())
+    sealed = sealed_state(extract) if extract else None
+    sealed_start = sealed["start"] if sealed else sealed_window(captured)[0]
     defaults = {
+        "purpose": "explore",
         "training_start": "2021-01-04", "tuning_start": "2023-01-02",
-        "evaluation_start": "2024-01-01", "evaluation_end": (last_monday - timedelta(days=1)).isoformat(),
+        "evaluation_start": "2024-01-01", "evaluation_end": (sealed_start - timedelta(days=1)).isoformat(),
         "window": "expanding", "window_weeks": "104", "horizon": "12", "retrain_every": "4",
+        "tuning_retrain_every": "13",
         "metric": "wape", "fit_budget": "3000",
-        "models": list(PRIMARY_MODELS), "event_types": [],
+        "models": list(DEFAULT_MODELS), "event_types": [],
         "segmentation_model": "",
         "aggregation_levels": [], "customer_limit": "10", "planned_growth": "", "shutdown_zero": True,
-        "search": json.dumps(DEFAULT_SEARCH, indent=2),
+        "search": json.dumps(DEFAULT_MODEL_SEARCH, indent=2),
+        "model_labels": json.dumps(DEFAULT_MODEL_LABELS),
         "name": "", "question": "", "scope": "company", "scope_keys": [], "split_customers": [],
         "review_periods": "Winter, 12-01, 02-29\nSpring, 03-01, 05-31\nSummer, 06-01, 08-31\nAutumn, 09-01, 11-30",
     }
@@ -963,9 +975,10 @@ def _tuning_page(form_values=None, extract_id=None):
         saved = source.result["settings"]
         defaults.update({key: str(value) for key, value in saved.items()
                          if key not in ("models", "search", "scope_keys", "review_periods", "aggregation_levels",
-                                        "split_customers")})
+                                        "split_customers", "model_labels")})
         defaults["models"] = list(saved.get("models", []))
         defaults["search"] = json.dumps(saved.get("search", DEFAULT_SEARCH), indent=2)
+        defaults["model_labels"] = json.dumps(saved.get("model_labels", {}))
         defaults["scope_keys"] = list(saved.get("scope_keys", []))
         defaults["split_customers"] = list(saved.get("split_customers", []))
         defaults["aggregation_levels"] = list(saved.get(
@@ -979,6 +992,9 @@ def _tuning_page(form_values=None, extract_id=None):
             f"{item['label']}, {item['start']}, {item['end']}" for item in saved.get("review_periods", [])
         )
         defaults["name"] = f"{saved.get('name') or f'Run {source.id}'} (revised)"[:120]
+        if defaults.get("purpose", "explore") == "explore" and date.fromisoformat(defaults["evaluation_end"]) >= sealed_start:
+            # Older runs scored up to capture; keep revisions out of the sealed window.
+            defaults["evaluation_end"] = (sealed_start - timedelta(days=1)).isoformat()
         defaults["event_types"] = list(source.result.get("event_types", []))
     if form_values is not None:
         defaults.update(form_values.to_dict())
@@ -1011,15 +1027,26 @@ def _tuning_page(form_values=None, extract_id=None):
                 paired_intervals[f'{item["model"]}|{item["variant"]}'] = paired_block_wape_interval(
                     run.result.get("predictions", []), item["model"], item["variant"],
                 )
+    headline = (
+        champion_challenger(run.result, summaries.get(run.id))
+        if run and run.status == "completed" and (run.result or {}).get("schema") == "rolling-v1" else None
+    )
+    queue = queue_state()
     return render_template(
         "forecasting/tuning.html", title="Tune models", extract=extract, runs=runs, run=run,
-        controls=defaults, configurable_models=MODEL_NAMES,
+        controls=defaults, configurable_models=MODEL_NAMES, default_search=DEFAULT_SEARCH,
+        method_labels=method_labels, core_models=CORE_MODELS,
+        shortlist=research_shortlist() if can_run and current_user.has_permission("manage_planning") else [],
+        live_research=live_research,
+        shortlist_options=shortlist_options,
         primary_models=PRIMARY_MODELS, aggregation_levels=AGGREGATION_LEVELS,
         segmentation_models=SEGMENTATION_MODELS,
         target_scopes=TARGET_SCOPES, target_options=options,
         summaries=summaries, decisions=DECISIONS,
         diagnostics=diagnose_run(run.result) if run and run.status == "completed" else None,
         paired_intervals=paired_intervals,
+        headline=headline, sealed=sealed, queue=queue, purposes=PURPOSES, focus_form=form_values is not None,
+        live_specifications=LIVE_SPECIFICATIONS, live_labels=LIVE_LABELS, max_queued=MAX_QUEUED,
         prediction_rows=prediction_rows,
         prediction_count=prediction_count,
         prediction_page=prediction_page,
@@ -1029,7 +1056,7 @@ def _tuning_page(form_values=None, extract_id=None):
             "customer_sum": "Customer-level total", "customer_group_sum": "Customer-group total",
         },
         can_manage=current_user.has_permission("manage_planning"),
-        can_run=current_app.config.get("APP_ENVIRONMENT") != "production",
+        can_run=can_run,
         dependencies=dependencies_available(),
     )
 
@@ -1107,6 +1134,8 @@ def forecast_cohort_run(extract_id: int):
 @permission_required("view_planning")
 @permission_required("manage_planning")
 def forecast_cohort_issue(run_id: int):
+    if current_app.config["APP_ENVIRONMENT"] == "production":
+        abort(403, description="The archived cohort is development-only.")
     run = ForecastExperiment.query.options(defer(ForecastExperiment.result)).get_or_404(run_id)
     try:
         entries = issue_cohort(run_id, current_user.id)
@@ -1255,30 +1284,13 @@ def business_event_retire(event_id: int):
 @permission_required("view_planning")
 @permission_required("manage_planning")
 def experiment_tuning_start(extract_id: int):
-    if current_app.config.get("APP_ENVIRONMENT") == "production":
-        abort(403, description="Development model experiments are not enabled in production.")
+    if current_app.config["APP_ENVIRONMENT"] == "production" and request.form.get("schema") != "rolling-v1":
+        abort(403, description="Only rolling research is enabled in production.")
     if not dependencies_available():
         flash("Install the optional forecasting dependencies before starting an experiment.", "warning")
         return redirect(url_for("forecasting.experiment_tuning", extract_id=extract_id))
     try:
-        rolling_settings = None
-        if request.form.get("schema"):
-            if request.form["schema"] != "rolling-v1":
-                raise ValidationError("Choose a supported tuning configuration.")
-            rolling_settings = request.form.to_dict()
-            rolling_settings["models"] = request.form.getlist("models")
-            if "aggregation_levels" in request.form or request.form.get("aggregation_controls"):
-                rolling_settings["aggregation_levels"] = request.form.getlist("aggregation_levels")
-            if request.form.get("aggregation_controls") and not rolling_settings["aggregation_levels"]:
-                rolling_settings["segmentation_model"] = ""
-            scope = request.form.get("scope", "company")
-            rolling_settings["scope_keys"] = (
-                request.form.getlist("scope_groups") if scope == "customer_group"
-                else request.form.getlist("scope_customers") if scope == "customers" else []
-            )
-            rolling_settings.pop("scope_groups", None)
-            rolling_settings.pop("scope_customers", None)
-            rolling_settings["split_customers"] = request.form.getlist("split_customers")
+        rolling_settings = _rolling_form_settings(request.form) if request.form.get("schema") else None
         shutdown_periods = []
         for line in request.form.get("shutdown_periods", "").splitlines():
             if not line.strip():
@@ -1297,13 +1309,20 @@ def experiment_tuning_start(extract_id: int):
             extract_id, request.form.get("capture_identity", ""), current_user.id, kind="tuning",
             shutdown_periods=tuple(shutdown_periods),
             event_types=frozenset(request.form.getlist("event_types")),
-            rolling_settings=rolling_settings,
+            rolling_settings=rolling_settings, research=rolling_settings is not None,
         )
     except (ValidationError, NotFoundError) as exc:
         flash(str(exc), "warning")
         if request.form.get("schema") == "rolling-v1":
             return _tuning_page(request.form, extract_id), 400
         return redirect(url_for("forecasting.experiment_tuning", extract_id=extract_id))
+    if run.active_key is None:
+        position = next(
+            (index for index, item in enumerate(queue_state()["waiting"], start=1) if item.id == run.id), None,
+        )
+        flash(f"Run {run.id} is queued (position {position}). It starts automatically when the current run finishes.",
+              "info")
+        return redirect(url_for("forecasting.experiment_tuning", extract_id=extract_id, run_id=run.id))
     try:
         launch_experiment(current_app._get_current_object(), run.id)
     except RuntimeError:
@@ -1315,6 +1334,76 @@ def experiment_tuning_start(extract_id: int):
         db.session.commit()
         flash(run.error, "danger")
     return redirect(url_for("forecasting.experiment_tuning", extract_id=extract_id, run_id=run.id))
+
+
+def _rolling_form_settings(form) -> dict:
+    if form["schema"] != "rolling-v1":
+        raise ValidationError("Choose a supported tuning configuration.")
+    settings = form.to_dict()
+    settings["models"] = form.getlist("models")
+    if "aggregation_levels" in form or form.get("aggregation_controls"):
+        settings["aggregation_levels"] = form.getlist("aggregation_levels")
+    if form.get("aggregation_controls") and not settings["aggregation_levels"]:
+        settings["segmentation_model"] = ""
+    scope = form.get("scope", "company")
+    settings["scope_keys"] = (
+        form.getlist("scope_groups") if scope == "customer_group"
+        else form.getlist("scope_customers") if scope == "customers" else []
+    )
+    settings.pop("scope_groups", None)
+    settings.pop("scope_customers", None)
+    settings["split_customers"] = form.getlist("split_customers")
+    return settings
+
+
+@forecasting_bp.post("/experiments/<int:extract_id>/tuning/estimate")
+@login_required
+@permission_required("view_planning")
+@permission_required("manage_planning")
+def experiment_tuning_estimate(extract_id: int):
+    try:
+        estimate = estimate_rolling(
+            extract_id, request.form.get("capture_identity", ""),
+            _rolling_form_settings(request.form), frozenset(request.form.getlist("event_types")),
+        )
+    except (ValidationError, NotFoundError) as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify(estimate)
+
+
+@forecasting_bp.post("/experiments/runs/<int:run_id>/cancel")
+@login_required
+@permission_required("view_planning")
+@permission_required("manage_planning")
+def experiment_cancel(run_id: int):
+    run = ForecastExperiment.query.with_for_update().get_or_404(run_id)
+    try:
+        cancel_queued(run, current_user)
+    except ValidationError as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+    else:
+        flash(f"Run {run.id} was removed from the queue.", "success")
+    return redirect(url_for("forecasting.experiment_tuning", extract_id=run.extract_id))
+
+
+@forecasting_bp.post("/experiments/runs/<int:run_id>/shortlist")
+@login_required
+@permission_required("view_planning")
+@permission_required("manage_planning")
+def experiment_shortlist(run_id: int):
+    run = ForecastExperiment.query.with_for_update().get_or_404(run_id)
+    if not research_allowed(ForecastDataExtract.query.get_or_404(run.extract_id)):
+        abort(403, description="Production research requires a LIVE extract.")
+    try:
+        update_shortlist(run, request.form, current_user)
+    except ValidationError as exc:
+        db.session.rollback()
+        flash(str(exc), "warning")
+    else:
+        flash("Research shortlist updated. Live forecasts are unchanged.", "success")
+    return redirect(url_for("forecasting.experiment_tuning", extract_id=run.extract_id, run_id=run.id,
+                            _anchor="shortlist-run"))
 
 
 @forecasting_bp.post("/experiments/runs/<int:run_id>/decision")

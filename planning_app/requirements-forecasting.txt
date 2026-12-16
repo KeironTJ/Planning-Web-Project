@@ -1,3 +1,5 @@
 # Optional dependencies for the local forecasting experiment.
 scikit-learn==1.9.1
 statsmodels==0.15.0
+# Auto ARIMA research model only; the page and other models work without it.
+pmdarima==2.1.1

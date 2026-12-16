@@ -1438,8 +1438,9 @@ then removed before use, because it added more structure rather than less.
 1. Data capture, record review, EDA and the business calendar are unchanged.
 2. The last 12 completed weeks are the hold-out test set. Models fit only on
    earlier weeks.
-3. Three models: same week last year (baseline); SARIMA (1,0,1)(1,1,0,52)
-   with a shutdown exogenous flag; gradient boosting (200 trees, depth 2,
+3. Three models: same week last year (baseline); SARIMAX (1,0,1)(1,1,0,52)
+   with a shutdown exogenous flag (labelled SARIMA in the application);
+   gradient boosting (200 trees, depth 2,
    learning rate 0.05) on week of year, same week last year and the shutdown
    flag. Shutdown target weeks are set to zero. Unusable weeks are linearly
    interpolated for fitting and excluded from scoring.
@@ -1454,6 +1455,14 @@ then removed before use, because it added more structure rather than less.
    in the issue's audit entry. Earlier draft rules (issue only from data saved
    in the last seven days, and a separate latest-extract check in the model
    code) were removed. The page still issues only from the latest extract.
+
+The app's `SARIMA` label is shorthand: shutdown and promotion flags are
+exogenous inputs, so the implementation fits SARIMAX. SARIMAX is a
+statistical time-series method, not a supervised machine-learning algorithm.
+Gradient boosting is the supervised ML candidate in this comparison. The
+project tests whether that ML approach adds value for the planning problem;
+the final operational choice does not have to be an ML model for the work to
+be an applied AI/data-science project.
 
 **Scope.** The project's core deliverable is the hold-out comparison of three
 models (steps 2 to 4). Issuing and monitoring are the lightweight follow-on
@@ -1470,13 +1479,41 @@ documented change.
 | Model | MAE | RMSE | WAPE | Bias | Skill vs baseline | MAPE | Weeks within 10% |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Same week last year | 70,709 | 90,639 | 19.6% | -68,193 | 0.0% | 18.5% | 4 of 12 |
-| SARIMA | 59,625 | 77,100 | 16.5% | -55,642 | +15.7% | 15.3% | 6 of 12 |
+| SARIMAX (labelled SARIMA in the app) | 59,625 | 77,100 | 16.5% | -55,642 | +15.7% | 15.3% | 6 of 12 |
 | Gradient boosting | 79,506 | 95,151 | 22.0% | -76,058 | -12.4% | 20.1% | 3 of 12 |
 
-SARIMA beat the baseline on every metric. Gradient boosting did not, which
-suggests its three features add little beyond last year's value. Twelve weeks
-is a small test set, so the ranking is provisional until monitoring
-accumulates prospective weeks.
+The implemented SARIMAX beat the baseline on every reported metric in this
+12-week hold-out. The tested gradient-boosting configuration did not. This is
+a result about these model configurations on these weeks, not a general
+finding that statistical models outperform ML. Twelve weeks is a small test
+set, and the hold-out was subsequently reused in order selection, so neither
+the ranking nor the result establishes year-round performance.
+
+The gradient-boosting result applies to this particular fixed implementation,
+not to every possible gradient-boosting design. It uses week of year, same
+week last year and a shutdown flag, with 200 trees, depth 2 and learning rate
+0.05; these settings are not selected through tuning in the live comparison.
+The inputs contain no recent-week lag or explicit recent-growth feature.
+Consequently, its hold-out score does not establish that gradient boosting is
+unsuitable for intake forecasting, nor that its feature set and settings are
+optimal. The earlier rolling research tested additional lag/seasonal variants
+and tuning, but did not exhaust the model family or prove a best possible
+gradient-boosting result. Those results are research evidence, not a reason to
+change the fixed production comparison.
+
+Recent-week signals have also been explored separately: the time-pattern
+analysis compared the previous-week benchmark with same-week-last-year, and
+rolling research tested lag-based boosting variants. These development results
+support testing recent history, especially at short leads, but use different
+experiments and target sets; they do not prove that one- or two-week lags are
+best across the full 12-week horizon or replace the live evaluation.
+
+The DEV-13 hold-out is useful development evidence, but it is not an untouched
+final test: it was inspected for the initial comparison and reused in the
+subsequent SARIMAX order-selection experiment below. Report that limitation
+explicitly. A future gradient-boosting improvement should be designed and
+selected on training/tuning periods, then evaluated on a new reserved period
+or prospective cohort; do not retune against this already inspected hold-out.
 
 **Effect on the frozen cohort.** `P1-GBP-weekly-v1` is archived. Its issued
 entries and the paired-comparison rules above are kept for reference but are
@@ -1484,13 +1521,13 @@ no longer the weekly routine.
 
 **Promotion variants (7 December 2026).** *Question:* does a flag for the Loaf
 Christmas sale (recorded promotions 2024/25, 2025/26 and 2026/27) improve the
-forecast? *Decision:* add it as separate "+ promotion" variants of SARIMA and
+forecast? *Decision:* add it as separate "+ promotion" variants of SARIMAX and
 gradient boosting rather than changing the originals, so both are compared.
 *Evidence (DEV-13):*
 
 | Model | MAE | RMSE | WAPE | Bias | Skill vs baseline | MAPE | Weeks within 10% |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| SARIMA + promotion | 59,870 | 77,371 | 16.6% | -56,002 | +15.3% | 15.4% | 6 of 12 |
+| SARIMAX + promotion (labelled SARIMA + promotion in the app) | 59,870 | 77,371 | 16.6% | -56,002 | +15.3% | 15.4% | 6 of 12 |
 | Gradient boosting + promotion | 80,654 | 95,992 | 22.4% | -77,093 | -14.1% | 20.4% | 3 of 12 |
 
 The test weeks (September to November) contain no promotion weeks, so this
@@ -1501,7 +1538,7 @@ carry most of the uplift. Forecasts for December to January differ by under
 2% from the originals. The issued December to January weeks are the first
 real test of the flag.
 
-**SARIMA order selection experiment (7 December 2026).** To test whether
+**SARIMAX order selection experiment (7 December 2026).** To test whether
 selecting settings helps, four non-seasonal orders, `(1,0,1)` (the fixed
 configuration), `(1,0,0)`, `(0,0,1)` and `(1,1,1)`, were compared using
 statsmodels. All used seasonal order `(1,1,0,52)` and the existing shutdown
@@ -1522,8 +1559,8 @@ Refitting each order on the full pre-test history and scoring the same
 
 | Model | MAE | RMSE | WAPE | Bias | MAPE | Weeks within 10% |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fixed SARIMA | 59,625 | 77,100 | 16.5% | -55,642 | 15.3% | 6 of 12 |
-| Selected SARIMA | 49,881 | 64,598 | 13.8% | -37,192 | 13.0% | 5 of 12 |
+| Fixed SARIMAX (app label: SARIMA) | 59,625 | 77,100 | 16.5% | -55,642 | 15.3% | 6 of 12 |
+| Selected SARIMAX order | 49,881 | 64,598 | 13.8% | -37,192 | 13.0% | 5 of 12 |
 
 The selected order reduced hold-out MAE by 16.3%, but reached the 10% target
 in one fewer week. This is exploratory: the hold-out had already been
@@ -1546,8 +1583,8 @@ so it no longer needs the background research runner.
 
 **Decision.** Production issues the `Weekly forecast` cohort automatically
 each Monday, after that day's sales imports succeed. The forecast page can
-also compare and issue in production. Research experiments, tuning and the
-archived `P1-GBP-weekly-v1` cohort stay development-only. Production keeps a
+also compare and issue in production. At this stage, tuning and the archived
+`P1-GBP-weekly-v1` cohort remained development-only. Production keeps a
 separate database, so its monitoring record starts with the first automatic
 issue. Earlier development-issued forecasts are not migrated. They remain
 evidence in the development database. Model settings are unchanged, so the
@@ -1566,16 +1603,10 @@ still starts the following Monday. The change was made before the first
 production issue, so the production record uses one rule throughout. The
 development-only issue of 8 December 2026 used the earlier rule.
 
-### Prospective evaluation: first test contract
+### Prospective evaluation: first test contract (archived P1 cohort)
 
-The retrospective evidence supports a narrow test, not a choice of operational
-default. For the first prospective weekly-GBP cohort, `P1-GBP-weekly-v1`, keep
-the candidate set to the **Combined** forecast and its **same-week-last-year**
-benchmark. Do not add the split, event model, individual learned models, plan
-scenario or new tuning variants to this cohort. The split remains a
-December?January view; the growth-adjusted last-year method remains a
-separate four-week planning candidate and must not be judged on the weekly
-monitoring score.
+This contract applies only to the archived `P1-GBP-weekly-v1` cohort. It does
+not govern the live production `Weekly forecast` cohort below.
 
 The target definition, cadence, leads, method labels, run settings and
 acceptance rules are frozen in Stage 1 and Stage 5 above and in
@@ -1628,3 +1659,218 @@ the documented GBP basis; further Finance reconciliation is recommended
 reference validation, not an additional agreed gate (Stage 2).
 The separate four-week planning candidate needs its own
 aggregation and acceptance protocol.
+
+### Prospective evaluation: live Weekly forecast (16 December 2026)
+
+**Scope.** The live `Weekly forecast` cohort is issued by production each
+Monday after the sales imports succeed. Its fixed models and issue procedure
+remain unchanged during this evaluation. Development experiments and the
+archived `P1-GBP-weekly-v1` cohort are not part of this test. The first
+production issue is the start of the prospective record; development issues
+are not transferred into it.
+
+**Primary comparison.** Use the next-week target at the 7-day lead, comparing
+the base **SARIMAX** model (labelled **SARIMA** in the application) with
+**Same week last year** on identical target weeks.
+This is the predeclared primary comparison because it tests whether the
+recent-history time-series model improves on the seasonal baseline. The
+current-week target (0-day lead), later leads, SARIMAX + promotion, gradient
+boosting and gradient boosting + promotion remain useful diagnostics, but do
+not replace or get pooled into the primary comparison. Report 4-week-total
+WAPE descriptively for planning; it is not a pass criterion in this test.
+
+**Eligible observations.** Compare only weeks for which both primary methods
+have an issued forecast and the same complete, usable actual. Exclude missing,
+incomplete and quality-flagged actuals. Include a recorded company-wide
+shutdown week with no releases as a zero actual. Do not treat a missed issue
+or an unavailable score as a zero or back-fill it after the target week.
+Report the number of eligible pairs alongside every score. For the 10% check,
+use nonzero actuals only.
+
+**Apprenticeship report (March to June 2027).** Use the documented 12-week
+development hold-out as the core retrospective comparison, and the live
+production record as a separate check on new weeks. The hold-out has been
+inspected and reused in model-order selection, so do not present it as an
+untouched final test. Plan a March review and, if the submission is later,
+update it through the report's evidence cut-off. Set and record that cut-off
+based on the submission date, not the results. Include all eligible completed
+weeks available at the cut-off, and report the date range, paired week count,
+seasonal coverage, paired WAPE, MAE, signed bias, and the count and proportion
+of nonzero-actual weeks within 10% for both methods.
+
+**Live review criteria.** Report whether each of these conditions was met on
+the observed pairs:
+
+- the base SARIMAX model's weekly WAPE is lower than the same-week-last-year
+  baseline's;
+- its absolute bias is no greater than the baseline's;
+- at least 35% of its nonzero-actual weeks are within 10% of actual.
+
+Keep the hold-out and live scores separate. The report can conclude which
+model performed better on the observed weeks, or that the live comparison
+is inconclusive if evidence is too limited. Meeting the criteria over this
+period does not establish year-round accuracy or approve operational
+adoption. A full financial year is useful as a later business review, not a
+condition for completing the apprenticeship report.
+
+In the report, distinguish the statistical SARIMAX model from the supervised
+gradient-boosting ML candidate, and describe the latter's fixed inputs and
+settings before interpreting its score. Treat its result as evidence about
+the tested configuration, not proof that ML is inherently worse than
+statistical forecasting. The ML comparison remains part of the project even
+if it is not the selected method.
+
+Continue production monitoring after submission if useful. Do not retune
+models or change thresholds in response to observed results. If a method or
+forecast-affecting procedure changes, record the reason and start a separately
+named cohort rather than rewriting this record.
+
+The assessment cohort remains company-wide weekly net GBP; it does not issue
+customer- or group-level forecasts. Historical customer/group experiments
+are separate research, not a live breakdown. No allocation rule based on
+last-year group shares has been selected. Any later group forecast should
+test recent mix and seasonal alternatives using only information available
+at each forecast date, under its own evaluation protocol.
+
+### Active model research alongside live forecasting
+
+The production `Weekly forecast` remains the operational champion: production
+issues it on schedule and stores each issued prediction separately. The
+distinction is between verifying software and using it for research, not
+between learning and operating. DEV verifies changes. Planning managers can
+then test the deployed methods against the saved, hash-identified LIVE
+extracts used for planning, without depending on a development PC.
+
+In LIVE the web application validates and queues the experiment. A separate
+worker fits one run at a time, with up to ten waiting in submission order.
+It shares host resources but does not run the import or issuance scheduler.
+Results, decisions and shortlisted recipes are evidence, not instructions
+to issue, overwrite or promote a forecast. Evaluating historical weeks on
+a LIVE extract is still retrospective, not a prospective trial.
+
+Model research is an active workflow, not an archive task. A single batch can
+compare multiple learned methods and bounded parameter grids, including
+gradient-boosting feature variants, non-seasonal ARIMA and rolling SARIMAX
+order search. The SARIMAX search starts with the live model's
+`(1,0,1)(1,1,0,52)` orders and its recorded company-shutdown input; alternate
+orders are selected only on earlier tuning blocks, then scored on later
+rolling evaluation origins. Candidate-selection origins default to about
+13-week spacing, separately from the four-week evaluation refit cadence; the
+last eligible tuning origin is retained. This bounds expensive seasonal fits
+without reducing the evaluation cadence. The search uses the configured WAPE
+or MAE criterion; it is not the `pmdarima.auto_arima` algorithm and must not
+be reported as such. A separate Auto ARIMA model type, described below, uses
+pmdarima itself. Production settings remain unchanged.
+
+Use the development workflow to screen ideas and record unsuccessful as well
+as promising runs. Keep comparisons on the same eligible targets and report
+the horizon, unique target weeks and origin-target pairs. These retrospective
+runs use the current captured history and event snapshot, so they are not
+historical as-of replays or untouched prospective evidence. A promising
+challenger can be evaluated prospectively in a separately named shadow
+procedure before any operational change is considered. More model
+configurations do not by themselves provide stronger evidence; selection
+must account for the repeated comparisons and avoid choosing a winner on the
+same evaluation outcomes used to report its performance.
+
+#### Champion, challengers and the sealed final test
+
+Every rolling research run now answers one question first: would changing the
+live forecast help? The research page reads the result as a champion against
+its best challenger.
+
+- **Champion.** The run includes replicas of the live methods: same week last
+  year, SARIMA with the live `(1,0,1)(1,1,0,52)` orders and shutdown input
+  (`Default` variant), and `gradient_boosting_live`, which uses the live
+  boosting inputs (financial week, same week last year and shutdown) and
+  settings. The best-scoring live method in the run is the champion.
+  Research refits the replicas on the same origins as every challenger, so
+  the comparison is like for like. The replicas are not byte-identical to
+  production: research SARIMAX scales GBP before fitting and rejects
+  non-converged fits, and research same-week-last-year does not zero shutdown
+  weeks.
+- **Challenger.** The best non-live method or tuned variant. A tuned variant
+  that kept the live settings at every refit is not counted as a challenger.
+- **Verdict.** The paired block-bootstrap interval of challenger-minus-champion
+  WAPE on shared origin-target pairs. Below zero throughout means the
+  challenger was better on these weeks. An interval spanning zero keeps the
+  live method. Fewer than 16 shared target weeks gives no interval.
+
+Repeatedly screening many configurations on the same evaluation weeks
+optimistically biases the best result. The workflow therefore reserves the
+last 26 complete weeks before the extract's capture week as a **sealed final
+test**:
+
+- **Explore** runs must end their evaluation before the sealed window. They
+  may be run as often as needed.
+- **Confirm** runs are forced onto the sealed window. Record the challenger
+  and operational comparator before looking at confirmation results. The
+  application warns about overlapping scheduled or completed evaluation
+  ranges across saved extracts and records the overlapping run IDs at
+  submission. It cannot certify that no one inspected these weeks outside
+  the log. Choosing a winner from several challengers after seeing their
+  confirmation scores is further selection.
+
+The window moves forward with each newer extract, but overlapping weeks
+already examined are not fresh evidence. Prospective monitoring of the live
+Weekly forecast remains the stronger evidence for any operational change.
+A live change still needs a reviewed code change and a new cohort name.
+
+#### Core models and saved configurations
+
+Earlier forms let the live models carry their own parameter grids, so one run
+could both replicate and quietly retune the champion. The model step now
+separates the two roles:
+
+- **Core models** are locked: the simple baselines, the live SARIMA and live
+  boosting specifications, and the derived growth and combined methods. The
+  live specifications each run as one fixed candidate. These replicas
+  are comparators, not challengers.
+- **Configurations** are the challengers. Each is added by model type, named,
+  given fixed values or short tuning lists, saved and reviewed in a list
+  before the run. Several configurations of one type are separate methods with
+  their own keys (`sarimax#1`, `sarimax#2`) and names, so for example a
+  shallow and a deep boosting configuration are scored side by side rather
+  than one silently replacing the other inside a tuning grid.
+
+A fixed configuration is scored as it stands; a tuned one is searched on
+earlier rolling blocks before scoring, as before. Revising an older run moves
+any search it ran on a live model into a configuration, so the core stays
+locked. Names are saved with the run; settings saved without names keep their
+original form, so the frozen cohort still matches.
+
+Comparing many configurations widens the search, and the best of them on the
+same evaluation weeks is an optimistic estimate. The page says so beside the
+model list: a winning configuration from an Explore run is a shortlist, and
+only a Confirm run on the sealed window, then prospective monitoring, counts
+as evidence for changing the live forecast.
+
+Shortlisting records the source run and rationale for a specific candidate.
+Retesting the tuning recipe asks whether the selection process generalises.
+Freezing the final fold's settings asks whether one particular choice holds
+up on later data. These are distinct hypotheses: the original rolling score
+cannot be attributed retrospectively to that final choice.
+
+#### Auto ARIMA
+
+Auto ARIMA tests whether automatic order selection beats the fixed live SARIMA
+orders. It uses `pmdarima.auto_arima` (2.1.1) with a stepwise search over
+non-seasonal orders up to user-set maxima of p, d and q, ranked by AIC, AICc
+or BIC. A seasonal 52-week automatic search was rejected: each fit took far
+too long to refit at every rolling origin. The annual cycle instead enters as
+Fourier sine/cosine pairs on the financial-year position, a standard approach
+for long seasonal periods, alongside the same shutdown and promotion inputs as
+SARIMAX. Shutdown weeks are forecast as zero, as for SARIMAX. Orders are
+reselected at every refit; the run records the orders chosen for the next
+forecast and the pmdarima version. The information criterion chooses the
+order inside each fit, while the run's WAPE or MAE criterion still chooses
+between configurations, so the two selection steps are kept distinct in the
+report.
+
+The run-size check reports the maximum model fits per model and fold before
+anything is saved, together with the duration of the last completed run.
+
+Adding `tuning_retrain_every` and `purpose` to saved settings must not change
+the frozen cohort. Saved runs without `tuning_retrain_every` therefore default
+it to their `retrain_every`, and cohort matching ignores `purpose`. This keeps
+Monday auto-issue matching earlier cohort runs.
