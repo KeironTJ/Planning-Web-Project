@@ -1,5 +1,6 @@
 """Prior-only rolling forecasts with parameter selection before each evaluation year."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -409,11 +410,15 @@ def _sum_customer_predictions(rows: list[dict], expected_streams: int) -> list[d
 
 def _compare_components(
     plan: EvaluationPlan, config: RollingSettings, components: CustomerSeries | GroupSeries, aggregate_model: str,
+    progress: Callable[[str, int, int], None] | None = None,
 ) -> dict:
     all_origins = [origin for fold in plan.folds for origin in fold.tuning + fold.evaluation]
     selections, component_rows, future, errors = [], [], {}, []
     starts = [plan.forecast_start + timedelta(weeks=i) for i in range(config.horizon)]
-    for stream, weeks in components.weeks.items():
+    for index, (stream, weeks) in enumerate(components.weeks.items(), start=1):
+        if progress is not None:
+            label = "Customer build" if aggregate_model == "customer_sum" else "Customer-group build"
+            progress(f"{label}: fitting stream {index} of {len(components.weeks)}", 0, 0)
         mapped = _customer_origins(all_origins, weeks, config)
         latest = None
         for fold in plan.folds:
@@ -667,6 +672,7 @@ def run_evaluation(
     weeks: list[IntakeWeek], captured_on: date, config: RollingSettings,
     events: tuple[dict, ...] = (), event_types: frozenset[str] = frozenset(),
     *, customer_rows: list[dict] | None = None, period: tuple[date, date] | None = None,
+    progress: Callable[[str, int, int], None] | None = None,
 ) -> dict:
     plan = prepare_evaluation(
         weeks, captured_on, config, events, event_types, customer_rows=customer_rows, period=period,
@@ -675,9 +681,11 @@ def run_evaluation(
     latest = {}
     derived = {}
     split_choice = None
-    for fold in plan.folds:
+    for completed, fold in enumerate(plan.folds):
         tuned_tuning, tuned_evaluation, tuned_scores = {}, {}, {}
         for model in config.models:
+            if progress is not None:
+                progress(f"FY {fold.year}: tuning and evaluating {config.label(model)}", completed, len(plan.folds))
             candidates = []
             candidate_predictions = {}
             for params in config.candidates(model):
@@ -715,6 +723,8 @@ def run_evaluation(
                         tuned_evaluation[model] = prediction_cache[key]
                 except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
                     errors.append({"year": fold.year, "model": model, "variant": variant, "error": str(exc)})
+        if progress is not None:
+            progress(f"FY {fold.year}: comparing baselines and combined forecasts", completed, len(plan.folds))
         for model in BASELINES:
             rows.extend(
                 {**row, "model": model, "variant": "Baseline"}
@@ -731,7 +741,7 @@ def run_evaluation(
     for aggregate_model, components in (("customer_sum", plan.customers), ("customer_group_sum", plan.groups)):
         if components is None:
             continue
-        component_result = _compare_components(plan, config, components, aggregate_model)
+        component_result = _compare_components(plan, config, components, aggregate_model, progress)
         component_results[aggregate_model] = component_result
         errors.extend(component_result.pop("errors"))
         aggregate = component_result.pop("aggregate")
@@ -772,6 +782,8 @@ def run_evaluation(
             if difference > Decimal("0.000001"):
                 raise ValueError(f"{aggregate_model} baseline {model} does not reconcile to the company baseline.")
             component_result["baseline_reconciliation"].append({"model": model, "max_difference_gbp": str(difference)})
+    if progress is not None:
+        progress("Calculating final scores and next forecasts", len(plan.folds), len(plan.folds))
     # A failed comparison variant must never receive a favourable partial-period score.
     failed = {(entry["model"], entry["variant"]) for entry in errors}
     rows = [row for row in rows if (row["model"], row["variant"]) not in failed]

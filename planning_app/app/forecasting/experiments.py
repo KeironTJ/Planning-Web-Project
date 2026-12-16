@@ -8,6 +8,7 @@ import logging
 import platform
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -852,9 +853,25 @@ def _execute_experiment(app, run_id: int) -> None:
             ):
                 raise ValueError("The LIVE worker only accepts rolling research on a LIVE extract.")
             if (run.result or {}).get("schema") == "rolling-v1":
+                summary = dict(run.display_summary or {})
+
+                def report_progress(message: str, completed: int, total: int) -> None:
+                    summary["progress"] = {
+                        "message": message, "completed": completed, "total": total,
+                        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                    }
+                    db.session.execute(
+                        update(ForecastExperiment)
+                        .where(ForecastExperiment.id == run_id, ForecastExperiment.status == "running")
+                        .values(display_summary=summary)
+                    )
+                    db.session.commit()
+
+                report_progress("Preparing evaluation data", 0, 0)
                 result = _rolling_result_for_extract(
                     extract, run.result["settings"], tuple(run.result["events"]),
                     frozenset(run.result["event_types"]),
+                    progress=report_progress,
                 )
                 if run.result.get("sealed_test"):
                     result["sealed_test"] = run.result["sealed_test"]
@@ -916,6 +933,7 @@ def launch_experiment(app, run_id: int) -> None:
 
 def _rolling_result_for_extract(
     extract: ForecastDataExtract, settings: dict, events: tuple[dict, ...], event_types: frozenset[str],
+    *, progress: Callable[[str, int, int], None] | None = None,
 ) -> dict:
     from scripts import rolling_model_tuning, weekly_model_comparison, weekly_model_tuning
     from . import customer_forecasting, evaluation_diagnostics, tuning_config, weekly_intake
@@ -943,7 +961,7 @@ def _rolling_result_for_extract(
         # Release the read transaction before fitting, which can take hours.
         db.session.rollback()
     result = rolling_model_tuning.run_evaluation(
-        weeks, captured, config, events, event_types, customer_rows=customer_rows, period=period,
+        weeks, captured, config, events, event_types, customer_rows=customer_rows, period=period, progress=progress,
     )
     if config.shutdown_zero:
         filled = target.get("shutdown_zero_weeks", [])

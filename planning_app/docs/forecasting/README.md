@@ -631,6 +631,9 @@ and `journalctl -u planning-research.service -n 50 --no-pager`. To verify, use
 an existing waiting run (do not queue it again), or queue a small Explore run
 on a LIVE extract. Check that it moves from waiting to running to completed and
 that the issued log is unchanged. Without a worker, jobs stay queued.
+While a rolling run is active, **Refresh run status** shows its latest milestone,
+including the current model or component build. The bar counts completed
+evaluation blocks, not elapsed time; fits can take very different amounts of time.
 Deploy between jobs: a normal service stop interrupts the current experiment
 and marks it failed for resubmission. Waiting jobs survive. After a hard
 crash the existing six-hour stale-run check releases the slot. Neither

@@ -77,7 +77,19 @@
   {% elif run.status == 'queued' and run.active_key is none %}
   <div class="alert alert-secondary" role="status">Run {{ run.id }} is waiting in the research queue{% for item in queue.waiting if item.id == run.id %} (position {{ loop.index }}){% endfor %}. It starts automatically when the current run finishes.</div>
   {% elif run.status in ('queued', 'running') %}
-  <div class="alert alert-info" role="status">Run {{ run.id }} is {{ run.status }}. Reload to check progress. An interrupted run is released after six hours and the queue moves on.</div>
+  {% set progress = (run.display_summary or {}).get('progress') %}
+  <div class="alert alert-info" id="research-progress" role="status">
+    <strong>Run {{ run.id }} is {{ run.status }}.</strong>
+    {% if progress %}
+    <div>{{ progress.message }}</div>
+    {% if progress.total %}
+    <label for="research-blocks">{{ progress.completed }} of {{ progress.total }} evaluation blocks complete</label>
+    <progress id="research-blocks" class="d-block w-100" value="{{ progress.completed }}" max="{{ progress.total }}"></progress>
+    {% endif %}
+    <div class="small">Last milestone: <time datetime="{{ progress.updated_at }}">{{ progress.updated_at[:16]|replace('T', ' ') }} UTC</time></div>
+    {% endif %}
+    <div class="small"><a href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id, run_id=run.id) }}#research-progress">Refresh run status</a>. An interrupted run is released after six hours and the queue moves on.</div>
+  </div>
   {% elif run.status == 'failed' %}
   <div class="alert alert-danger" role="alert">Run {{ run.id }} failed: {{ run.error }}</div>
   {% elif run.status == 'completed' %}

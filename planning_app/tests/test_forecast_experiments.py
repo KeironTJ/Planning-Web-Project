@@ -606,7 +606,7 @@ def test_rolling_form_preflights_before_queueing_and_saves_exact_settings(
     assert run.result["settings"]["window"] == "fixed"
     assert run.result["settings"]["search"] == DEFAULT_SEARCH
     seen = {}
-    def result_for_extract(extract, settings, events, event_types):
+    def result_for_extract(extract, settings, events, event_types, *, progress=None):
         seen.update(settings=settings, events=events, event_types=event_types)
         return {
             "kind": "tuning", "analysis_rules": "test", "python": "test",
@@ -764,6 +764,8 @@ def test_research_runs_queue_respect_the_sealed_window_and_compare_against_live(
 def test_live_research_queues_for_separate_worker_without_issuing(
     app, db_session, client, planner_user, viewer_user, monkeypatch,
 ):
+    from scripts import rolling_model_tuning
+
     from .test_rolling_model_tuning import configuration, history
 
     runner = app.test_cli_runner()
@@ -798,6 +800,15 @@ def test_live_research_queues_for_separate_worker_without_issuing(
     first, second = ForecastExperiment.query.order_by(ForecastExperiment.id).all()
     assert first.active_key is second.active_key is None
     first_id, second_id = first.id, second.id
+    milestone_pages = []
+    predict = rolling_model_tuning._predictions
+
+    def predict_with_progress(*args):
+        if not milestone_pages:
+            milestone_pages.append(client.get(f"{page}&run_id={first_id}").data)
+        return predict(*args)
+
+    monkeypatch.setattr(rolling_model_tuning, "_predictions", predict_with_progress)
     outcome = runner.invoke(args=["forecast-research-worker", "--once"])
     assert outcome.exit_code == 0, (outcome.output, outcome.exception)
     db_session.expire_all()
@@ -806,14 +817,20 @@ def test_live_research_queues_for_separate_worker_without_issuing(
     assert first.status == "completed", first.error
     assert first.result["scores"] and first.result["sealed_test"]
     assert second.status == "queued" and second.active_key is None
-    assert b"Research forecasts (not issued)" in client.get(f"{page}&run_id={first_id}").data
+    [milestone] = milestone_pages
+    assert f"Run {first_id} is running".encode() in milestone
+    assert b"tuning and evaluating" in milestone
+    assert b"evaluation blocks complete" in milestone and b'value="0" max=' in milestone
+    completed_page = client.get(f"{page}&run_id={first_id}").data
+    assert b"Research forecasts (not issued)" in completed_page
+    assert b"id=\"research-progress\"" not in completed_page
     assert client.post(f"/ai-tools/forecasts/cohort/issue/{first_id}").status_code == 403
     response = client.post(f"/ai-tools/experiments/runs/{first_id}/shortlist", data={
         "action": "save", "model": "regression", "reason": "Check another LIVE extract",
     }, follow_redirects=True)
     assert b"Shortlisted: Check another LIVE extract" in response.data
     assert b"Research shortlist across extracts (1)" in response.data
-    def interrupt(*args):
+    def interrupt(*args, **kwargs):
         raise KeyboardInterrupt
 
     monkeypatch.setattr("app.forecasting.experiments._rolling_result_for_extract", interrupt)
