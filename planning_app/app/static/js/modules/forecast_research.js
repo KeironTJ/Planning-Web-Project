@@ -1,5 +1,13 @@
 // Model research views: refresh run status, draw evaluation timelines and check experiment settings.
 document.addEventListener("DOMContentLoaded", () => {
+    document.querySelectorAll("[data-experiment-row-link]").forEach(link => {
+        link.closest("tr").addEventListener("click", event => {
+            if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey
+                || event.shiftKey || event.target.closest("a, button") || window.getSelection()?.type === "Range") return;
+            window.location.assign(link.href);
+        });
+    });
+
     const progress = document.getElementById("research-progress");
     if (progress) {
         const state = progress.querySelector("[data-run-state]");

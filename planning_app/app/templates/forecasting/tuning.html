@@ -62,11 +62,11 @@
   {% if runs %}
   <section class="card mb-3" aria-labelledby="experiment-log-title"><div class="card-body">
     <h2 class="h5" id="experiment-log-title">Experiment log</h2>
-    <p class="small text-muted">Open a run to see its champion-vs-challenger result. Skill is against same financial week last year; positive means lower error. Compare runs with matching targets, dates and horizons.</p>
-    <div class="table-responsive"><table class="table table-sm align-middle">
+    <p class="small text-muted">Click a row to open the run. Skill is against same financial week last year; positive means lower error. Compare runs with matching targets, dates and horizons.</p>
+    <div class="table-responsive"><table class="table table-sm table-hover align-middle">
       <thead><tr><th>Run</th><th>Experiment / question</th><th>Purpose</th><th>Target / build</th><th class="text-end">Horizon</th><th>Best method</th><th class="text-end">Weekly WAPE</th><th class="text-end">4-week WAPE</th><th class="text-end">Skill vs last year</th><th>Decision</th><th></th></tr></thead>
-      <tbody>{% for item in runs %}{% set summary = summaries.get(item.id) %}{% set display = item.display_summary or {} %}{% set settings = display.get('settings', {}) %}<tr{% if run and item.id == run.id %} class="table-active"{% endif %}>
-        <td><a href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id, run_id=item.id) }}">{{ item.id }}</a></td>
+      <tbody>{% for item in runs %}{% set summary = summaries.get(item.id) %}{% set display = item.display_summary or {} %}{% set settings = display.get('settings', {}) %}<tr style="cursor: pointer;">
+        <td><a href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id, run_id=item.id) }}" data-experiment-row-link aria-label="Open run {{ item.id }}">{{ item.id }}</a></td>
         <td>{{ settings.get('name') or 'Unnamed' }}{% if settings.get('question') %}<div class="small text-muted">{{ settings.question | truncate(120) }}</div>{% endif %}</td>
         <td class="small">{{ 'Frozen cohort' if item.id in sealed.cohort else purposes.get(settings.get('purpose'), 'Before sealed test') if settings else '?' }}</td>
         <td>{{ target_scopes.get(settings.get('scope', 'company'), 'Whole company') }}{% if settings.get('scope_keys') %}<div class="small text-muted">{{ settings.scope_keys | join(', ') | truncate(60) }}</div>{% endif %}{% for level in settings.get('aggregation_levels', ['customers'] if settings.get('segmentation_model') else []) %}<div class="small text-muted">+ {{ aggregation_levels[level] }} &rarr; total</div>{% endfor %}</td>

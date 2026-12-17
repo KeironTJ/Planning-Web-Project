@@ -632,7 +632,7 @@ an existing waiting run (do not queue it again), or queue a small Explore run
 on a LIVE extract. Check that it moves from waiting to running to completed and
 that the issued log is unchanged. Without a worker, jobs stay queued.
 **Model research** opens the experiment log. Use **New experiment** to configure
-a run, or open a saved run to view its progress, results or failure. **Revise**
+a run, or click a log row to view its progress, results or failure. **Revise**
 copies settings into a new experiment without changing the saved run.
 The sub-menu highlights the current view; links to other areas are under
 **Related AI Tools pages**.
