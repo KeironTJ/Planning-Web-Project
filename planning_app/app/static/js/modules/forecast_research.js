@@ -134,6 +134,50 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const form = document.getElementById("research-form");
     if (!form) return;
+    const advanced = form.querySelector("[data-targets-url]");
+    if (advanced) {
+        const panels = [...advanced.querySelectorAll("[data-needs-targets]")];
+        const feedback = advanced.querySelector("[data-targets-feedback]");
+        const status = feedback.querySelector('[role="status"]');
+        const retry = feedback.querySelector("button");
+        let requested = false;
+        async function loadTargets() {
+            if (requested) return;
+            requested = true;
+            feedback.hidden = false;
+            retry.hidden = true;
+            status.textContent = "Loading customers and groups…";
+            try {
+                const response = await fetch(advanced.dataset.targetsUrl, {
+                    headers: {Accept: "application/json"},
+                    signal: AbortSignal.timeout(15000),
+                });
+                if (!response.ok) throw new Error(`Target request failed: ${response.status}`);
+                const choices = await response.json();
+                const lists = [...advanced.querySelectorAll("[data-target-choices]")].map(select => [
+                    select,
+                    choices[select.dataset.targetChoices].map(([key, label]) => new Option(label, key)),
+                ]);
+                for (const [select, options] of lists) {
+                    select.replaceChildren(...options);
+                    select.disabled = false;
+                }
+                advanced.querySelectorAll("[data-target-option]").forEach(option => { option.disabled = false; });
+                feedback.hidden = true;
+            } catch {
+                status.textContent = "Could not load customers and groups.";
+                retry.hidden = false;
+                requested = false;
+            }
+        }
+        function loadForOpenPanel() {
+            if (advanced.open && panels.some(panel => panel.open)) loadTargets();
+        }
+        [advanced, ...panels].forEach(panel => panel.addEventListener("toggle", loadForOpenPanel));
+        retry.addEventListener("click", loadTargets);
+        loadForOpenPanel();
+    }
+
     form.addEventListener("invalid", event => {
         let panel = event.target.closest("details");
         while (panel) {

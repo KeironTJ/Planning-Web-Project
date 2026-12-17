@@ -8,8 +8,8 @@
   <div class="card-body">{{ caller() }}</div>
 </section>
 {% endmacro %}
-{% macro disclosure(title, description=none, expanded=false) %}
-<details class="border rounded mb-3"{% if expanded %} open{% endif %}>
+{% macro disclosure(title, description=none, expanded=false, needs_targets=false) %}
+<details class="border rounded mb-3"{% if expanded %} open{% endif %}{% if needs_targets %} data-needs-targets{% endif %}>
   <summary class="fw-semibold px-3 py-2">{{ title }}{% if description %}
     <span class="d-block ps-3 small fw-normal text-muted">{{ description }}</span>
   {% endif %}</summary>
@@ -125,31 +125,39 @@
 
 {% set custom_target = controls.scope != 'company' %}
 {% set custom_metric = controls.metric != 'wape' %}
-<details id="advanced-modelling" class="card mb-3"{% if custom_target or controls.aggregation_levels or controls.split_customers or controls.planned_growth or custom_metric %} open{% endif %}>
+{% set lazy_targets = available_targets and target_options is none %}
+<details id="advanced-modelling" class="card mb-3"{% if custom_target or controls.aggregation_levels or controls.split_customers or controls.planned_growth or custom_metric %} open{% endif %}{% if lazy_targets %} data-targets-url="{{ url_for('forecasting.experiment_tuning_targets', extract_id=extract.id) }}"{% endif %}>
   <summary class="card-header h5 mb-0">5. Advanced modelling <span class="badge rounded-pill text-bg-secondary align-middle">Optional</span></summary>
   <div class="card-body pb-0">
   <p class="small text-muted">Expand the options you need. The default experiment forecasts the whole company directly.</p>
+  {% if lazy_targets %}
+  <div class="mb-2" data-targets-feedback hidden>
+    <span class="small" role="status"></span>
+    <button class="btn btn-sm btn-outline-secondary" type="button" hidden>Retry</button>
+  </div>
+  <noscript><p class="small text-muted">Enable JavaScript to load customer and group lists.</p></noscript>
+  {% endif %}
 
-  {% call disclosure('Forecast target', 'Choose what to score: the whole company or just selected customers or groups.', custom_target) %}
+  {% call disclosure('Forecast target', 'Choose what to score: the whole company or just selected customers or groups.', custom_target, lazy_targets) %}
     <label class="form-label" for="scope">Target series (weekly net GBP)</label>
     <select class="form-select mb-2" id="scope" name="scope">
-      {% for key, label in target_scopes.items() %}<option value="{{ key }}"{% if controls.scope == key %} selected{% endif %}{% if key != 'company' and key not in target_options %} disabled{% endif %}>{{ label }}{% if key != 'company' and key not in target_options %} (not captured in this extract){% endif %}</option>{% endfor %}
+      {% for key, label in target_scopes.items() %}<option value="{{ key }}"{% if controls.scope == key %} selected{% endif %}{% if key != 'company' and (key not in available_targets or lazy_targets) %} disabled{% endif %}{% if lazy_targets and key in available_targets %} data-target-option{% endif %}>{{ label }}{% if key != 'company' and key not in available_targets %} (not captured in this extract){% endif %}</option>{% endfor %}
     </select>
     <div class="row g-2">
-      {% if 'customers' in target_options %}<div class="col-md-6"><label class="form-label" for="scope_customers">Selected customers</label><select class="form-select" id="scope_customers" name="scope_customers" multiple size="5">{% for key, label in target_options.customers.items() %}<option value="{{ key }}"{% if controls.scope == 'customers' and key in controls.scope_keys %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>{% endif %}
-      {% if 'customer_group' in target_options %}<div class="col-md-6"><label class="form-label" for="scope_groups">Selected Epicor customer groups</label><select class="form-select" id="scope_groups" name="scope_groups" multiple size="5">{% for key, label in target_options.customer_group.items() %}<option value="{{ key }}"{% if controls.scope == 'customer_group' and key in controls.scope_keys %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>{% endif %}
+      {% if 'customers' in available_targets %}<div class="col-md-6"><label class="form-label" for="scope_customers">Selected customers</label><select class="form-select" id="scope_customers" name="scope_customers" multiple size="5"{% if lazy_targets %} disabled data-target-choices="customers"{% endif %}>{% for key, label in (target_options or {}).get('customers', {}).items() %}<option value="{{ key }}"{% if controls.scope == 'customers' and key in controls.scope_keys %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>{% endif %}
+      {% if 'customer_group' in available_targets %}<div class="col-md-6"><label class="form-label" for="scope_groups">Selected Epicor customer groups</label><select class="form-select" id="scope_groups" name="scope_groups" multiple size="5"{% if lazy_targets %} disabled data-target-choices="customer_group"{% endif %}>{% for key, label in (target_options or {}).get('customer_group', {}).items() %}<option value="{{ key }}"{% if controls.scope == 'customer_group' and key in controls.scope_keys %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>{% endif %}
     </div>
     <p class="small text-muted mb-0 mt-2">When targeting a subset, leave both company-total options below off. Unavailable weeks and unassigned value are excluded.</p>
   {% endcall %}
 
-  {% call disclosure('Build the company total from parts', 'Compare a direct company forecast with separate customer or group forecasts added together.', controls.aggregation_levels) %}
+  {% call disclosure('Build the company total from parts', 'Compare a direct company forecast with separate customer or group forecasts added together.', controls.aggregation_levels, lazy_targets) %}
     <input type="hidden" name="aggregation_controls" value="1">
     <p class="small text-muted mb-2">Requires a whole-company target. This adds a comparison; it does not replace the direct company forecast.</p>
     <div class="row g-3">
       <fieldset class="col-md-6">
         <legend class="fs-6">Build and sum forecasts by</legend>
         {% for key, label in aggregation_levels.items() %}
-        <div class="form-check"><input class="form-check-input" type="checkbox" id="aggregate_{{ key }}" name="aggregation_levels" value="{{ key }}"{% if key in controls.aggregation_levels %} checked{% endif %}{% if key not in target_options %} disabled{% endif %}><label class="form-check-label" for="aggregate_{{ key }}">{{ label }}{% if key not in target_options %} (not captured){% endif %}</label></div>
+        <div class="form-check"><input class="form-check-input" type="checkbox" id="aggregate_{{ key }}" name="aggregation_levels" value="{{ key }}"{% if key in controls.aggregation_levels %} checked{% endif %}{% if key not in available_targets %} disabled{% endif %}><label class="form-check-label" for="aggregate_{{ key }}">{{ label }}{% if key not in available_targets %} (not captured){% endif %}</label></div>
         {% endfor %}
       </fieldset>
       <div class="col-md-6">
@@ -164,10 +172,10 @@
     </div>
   {% endcall %}
 
-  {% if 'customers' in target_options %}
-  {% call disclosure('Split out specific customers', 'Give selected customers their own forecast while still scoring the whole company.', controls.split_customers) %}
+  {% if 'customers' in available_targets %}
+  {% call disclosure('Split out specific customers', 'Give selected customers their own forecast while still scoring the whole company.', controls.split_customers, lazy_targets) %}
     <label class="form-label" for="split_customers">Customers to forecast separately</label>
-    <select class="form-select" id="split_customers" name="split_customers" multiple size="4">{% for key, label in target_options.customers.items() %}<option value="{{ key }}"{% if key in controls.split_customers %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+    <select class="form-select" id="split_customers" name="split_customers" multiple size="4"{% if lazy_targets %} disabled data-target-choices="customers"{% endif %}>{% for key, label in (target_options or {}).get('customers', {}).items() %}<option value="{{ key }}"{% if key in controls.split_customers %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
     <p class="small text-muted mb-0 mt-2">Requires a whole-company target. Selected customers use their own same week last year, optionally adjusted for recent growth. The rest of the business uses a growth-adjusted blend. The two parts are added together and scored as one company total.</p>
   {% endcall %}
   {% endif %}

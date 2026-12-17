@@ -29,6 +29,7 @@ from .adjustments import (
     row_exclusion_suggestion_ids, row_exclusion_suggestions, save_adjustment, save_row_exclusions,
 )
 from .business_events import EVENT_TYPES, SCOPES, event_scope_options, retire_event, save_event, snapshot_events
+from .customer_forecasting import SCOPE_SOURCES
 from .customer_review import customer_choices, review_customer_changes
 from .data_quality import (
     DECISION_STATUSES,
@@ -909,6 +910,23 @@ def experiment_tuning():
     return _tuning_page()
 
 
+def _tuning_target_options(extract: ForecastDataExtract) -> dict[str, dict[str, str]]:
+    return _cached(("tuning-targets", *_extract_key(extract)), lambda: target_options(extract))
+
+
+@forecasting_bp.get("/experiments/<int:extract_id>/tuning/targets")
+@login_required
+@permission_required("view_planning")
+@permission_required("manage_planning")
+def experiment_tuning_targets(extract_id: int):
+    extract = ForecastDataExtract.query.get_or_404(extract_id)
+    if not research_allowed(extract):
+        abort(403, description="Production research requires a LIVE extract.")
+    response = jsonify({scope: list(choices.items()) for scope, choices in _tuning_target_options(extract).items()})
+    response.cache_control.no_store = True
+    return response
+
+
 def _tuning_status(run: ForecastExperiment) -> dict:
     summary = run.display_summary or {}
     progress = summary.get("progress") or {}
@@ -1056,10 +1074,13 @@ def _tuning_page(form_values=None, extract_id=None):
             "scope_groups" if form_values.get("scope") == "customer_group" else "scope_customers"
         )
     can_manage = current_user.has_permission("manage_planning")
-    options = (
-        _cached(("tuning-targets", *_extract_key(extract)), lambda: target_options(extract))
-        if extract is not None and creating and can_run and can_manage and dependencies else {}
-    )
+    available_targets = []
+    options = None
+    if extract is not None and creating and can_run and can_manage and dependencies:
+        fields = extract.source_settings.get("fields", ())
+        available_targets = [scope for scope, (_, field) in SCOPE_SOURCES.items() if field in fields]
+        if defaults["scope"] != "company" or defaults["split_customers"]:
+            options = _tuning_target_options(extract)
     summaries = {}
     for item in ([run] if run else [] if creating else runs):
         if item.status != "completed":
@@ -1093,7 +1114,7 @@ def _tuning_page(form_values=None, extract_id=None):
         shortlist_options=shortlist_options,
         primary_models=PRIMARY_MODELS, aggregation_levels=AGGREGATION_LEVELS,
         segmentation_models=SEGMENTATION_MODELS,
-        target_scopes=TARGET_SCOPES, target_options=options,
+        target_scopes=TARGET_SCOPES, target_options=options, available_targets=available_targets,
         summaries=summaries, decisions=DECISIONS,
         diagnostics=diagnose_run(run.result) if run and run.status == "completed" else None,
         paired_intervals=paired_intervals,

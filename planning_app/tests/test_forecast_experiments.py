@@ -1090,16 +1090,16 @@ def test_customer_rolling_experiment_preflight_worker_and_saved_rendering(
         assert text in html.data
 
 
-def test_new_experiment_reuses_target_options_only_for_the_same_capture(
-    db_session, client, planner_user, monkeypatch,
+def test_new_experiment_defers_target_options_and_caches_them_per_capture(
+    db_session, client, planner_user, viewer_user, monkeypatch,
 ):
     from app.forecasting.experiments import target_options
 
     first, second = saved_extract(db_session), saved_extract(db_session)
     for extract, customer in ((first, "FIRST"), (second, "SECOND")):
-        extract.source_settings = {**extract.source_settings, "fields": ["customer_id"]}
+        extract.source_settings = {**extract.source_settings, "fields": ["customer_id", "customer_group"]}
         db_session.add(ForecastDataRecord(
-            extract_id=extract.id, source_row_id=1, data={"customer_id": customer},
+            extract_id=extract.id, source_row_id=1, data={"customer_id": customer, "customer_group": customer},
             findings=[], has_findings=False,
         ))
     db_session.commit()
@@ -1111,14 +1111,24 @@ def test_new_experiment_reuses_target_options_only_for_the_same_capture(
 
     monkeypatch.setattr("app.forecasting.routes.target_options", load)
     monkeypatch.setattr("app.forecasting.routes.dependencies_available", lambda: True)
+    login(client, viewer_user.email, "Viewer!Pass1234")
+    assert client.get(f"/ai-tools/experiments/{first.id}/tuning/targets").status_code == 403
+    client.get("/auth/logout")
     login(client, planner_user.email, "Planner!Pass1234")
     endpoint = "/ai-tools/experiments/tuning"
     first_url = f"{endpoint}?extract_id={first.id}"
     assert client.get(first_url).status_code == 200 and not loaded
+    page = client.get(f"{first_url}&new=1")
+    first_targets = f"/ai-tools/experiments/{first.id}/tuning/targets"
+    assert first_targets.encode() in page.data and b'<option value="FIRST">' not in page.data
+    assert not loaded
     for _ in range(2):
-        assert b'<option value="FIRST">' in client.get(f"{first_url}&new=1").data
-    next_page = client.get(f"{endpoint}?extract_id={second.id}&new=1").data
-    assert b'<option value="SECOND">' in next_page and b'<option value="FIRST">' not in next_page
+        assert client.get(first_targets).json == {
+            "customers": [["FIRST", "FIRST - Name unavailable"]], "customer_group": [["FIRST", "FIRST"]],
+        }
+    assert client.get(f"/ai-tools/experiments/{second.id}/tuning/targets").json == {
+        "customers": [["SECOND", "SECOND - Name unavailable"]], "customer_group": [["SECOND", "SECOND"]],
+    }
     assert loaded == [first.id, second.id]
 
 
@@ -1143,7 +1153,7 @@ def test_scoped_experiment_with_review_periods_records_a_decision_and_can_be_rev
     monkeypatch.setattr("app.forecasting.routes.launch_experiment", lambda app, run_id: launched.append(run_id))
     login(client, planner_user.email, "Planner!Pass1234")
     page = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}&new=1").get_data(as_text=True)
-    assert 'name="scope_customers"' in page and '<option value="C3">' in page
+    assert 'name="scope_customers"' in page and '<option value="C3">' not in page
     assert "not captured in this extract" in page  # Customer groups were not captured.
     settings = configuration(horizon=2, evaluation_end="2024-06-30").as_dict()
     values = {
@@ -1225,8 +1235,8 @@ def test_clean_workflow_runs_and_revises_customer_and_group_total_comparisons(
                    "5. Advanced modelling", "6. Check and run")
     headings = re.findall(r'<(?:h3|summary) class="card-header h5 mb-0"[^>]*>(\d\. [^<]+)', page)
     assert tuple(heading.strip() for heading in headings) == step_titles
-    assert 'id="advanced-modelling" class="card mb-3">' in page
-    panel_pattern = r'<details class="border rounded mb-3"( open)?>\s*<summary[^>]*>([^\n<]+)'
+    assert 'id="advanced-modelling" class="card mb-3" data-targets-url=' in page
+    panel_pattern = r'<details class="border rounded mb-3"( open)?(?: data-needs-targets)?>\s*<summary[^>]*>([^\n<]+)'
     advanced = page.split('id="advanced-modelling"', 1)[1].split('id="experiment-run"', 1)[0]
     assert re.findall(panel_pattern, advanced) == [
         ("", "Forecast target"), ("", "Build the company total from parts"), ("", "Split out specific customers"),
@@ -1271,7 +1281,7 @@ def test_clean_workflow_runs_and_revises_customer_and_group_total_comparisons(
     revised = client.get(
         f"/ai-tools/experiments/tuning?extract_id={extract.id}&run_id={run.id}&copy_from={run.id}",
     ).get_data(as_text=True)
-    assert 'id="advanced-modelling" class="card mb-3" open>' in revised
+    assert 'id="advanced-modelling" class="card mb-3" open data-targets-url=' in revised
     revised_panels = re.findall(panel_pattern, revised)
     assert (" open", "Build the company total from parts") in revised_panels
     assert ("", "Forecast target") in revised_panels

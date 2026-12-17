@@ -636,8 +636,10 @@ a run, or click a log row to view its progress, results or failure. **Revise**
 copies settings into a new experiment without changing the saved run.
 The sub-menu highlights the current view; links to other areas are under
 **Related AI Tools pages**.
-Customer and group choices are read from the saved extract on first use and
-reused on subsequent visits served by the same web process.
+Customer and group choices load when you open **Forecast target**,
+**Build the company total from parts**, or **Split out specific customers**.
+The web process caches choices per saved extract. Revising a run with a
+specific target or split customers shows the saved selections immediately.
 The form follows six numbered steps. Review **Advanced modelling** before
 **Check and run** if you need to change the target, aggregation or scenario.
 Its panels separate what is scored (**Forecast target**) from how the
