@@ -1,5 +1,63 @@
-// Model research page: draws evaluation-design timelines, applies the sealed-window purpose and estimates run size.
+// Model research views: refresh run status, draw evaluation timelines and check experiment settings.
 document.addEventListener("DOMContentLoaded", () => {
+    const progress = document.getElementById("research-progress");
+    if (progress) {
+        const state = progress.querySelector("[data-run-state]");
+        const step = progress.querySelector("[data-run-step]");
+        const blocks = progress.querySelector("[data-run-blocks]");
+        const count = progress.querySelector("[data-run-count]");
+        const bar = progress.querySelector("progress");
+        const milestone = progress.querySelector("[data-run-milestone]");
+        const time = milestone.querySelector("time");
+        const quiet = progress.querySelector("[data-run-quiet]");
+        const unavailable = progress.querySelector("[data-run-unavailable]");
+        const stopping = progress.querySelector("[data-run-stopping]");
+        const cancel = progress.querySelector("[data-cancel-run]");
+        const release = progress.querySelector("[data-release-run]");
+        const setText = (node, text) => {
+            if (node.textContent !== text) node.textContent = text;
+        };
+        async function refreshStatus() {
+            try {
+                if (!document.hidden) {
+                    const response = await fetch(progress.dataset.statusUrl, {
+                        headers: {Accept: "application/json"},
+                        signal: AbortSignal.timeout(10000),
+                    });
+                    if (!response.ok) throw new Error(`Status request failed: ${response.status}`);
+                    const run = await response.json();
+                    if (["completed", "failed", "cancelled"].includes(run.status)) {
+                        window.location.reload();
+                        return;
+                    }
+                    const position = run.position === null ? "" : ` (position ${run.position})`;
+                    setText(state, `Run ${progress.dataset.runId} is ${run.status}${position}.`);
+                    setText(step, run.message);
+                    blocks.hidden = !run.total;
+                    if (run.total) {
+                        setText(count, `${run.completed} of ${run.total}`);
+                        if (bar.max !== run.total) bar.max = run.total;
+                        if (bar.value !== run.completed) bar.value = run.completed;
+                    }
+                    milestone.hidden = !run.updated_at;
+                    if (run.updated_at && time.dateTime !== run.updated_at) {
+                        time.dateTime = run.updated_at;
+                        setText(time, `${run.updated_at.slice(0, 19).replace("T", " ")} UTC`);
+                    }
+                    quiet.hidden = !run.quiet;
+                    stopping.hidden = run.status !== "cancelling";
+                    if (cancel) cancel.hidden = run.status === "cancelling";
+                    if (release) release.hidden = !run.quiet;
+                    unavailable.hidden = true;
+                }
+            } catch {
+                unavailable.hidden = false;
+            }
+            window.setTimeout(refreshStatus, 5000);
+        }
+        window.setTimeout(refreshStatus, 5000);
+    }
+
     const DAY = 86400000;
     const parse = value => (value ? new Date(`${value}T00:00:00Z`) : null);
     const ukDate = date => date.toISOString().slice(0, 10).split("-").reverse().join("/");
@@ -68,6 +126,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
     const form = document.getElementById("research-form");
     if (!form) return;
+    form.addEventListener("invalid", event => {
+        let panel = event.target.closest("details");
+        while (panel) {
+            panel.open = true;
+            panel = panel.parentElement.closest("details");
+        }
+    }, true);
     const field = name => form.elements.namedItem(name);
     const live = form.querySelector(".research-timeline[data-live]");
     const purpose = () => form.querySelector('input[name="purpose"]:checked')?.value || "explore";

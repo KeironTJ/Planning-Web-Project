@@ -125,7 +125,7 @@
     {% endif %}
   </form>
   {% endfor %}
-  <a class="small" href="#model-builder-fieldset">Reuse shortlisted models in step 2</a>
+  <a class="small" href="{{ url_for('forecasting.experiment_tuning', extract_id=extract.id, new=1, _anchor='model-builder-fieldset') }}">Reuse shortlisted models in a new experiment</a>
 </div></section>
 {% endif %}
 {% endif %}

@@ -523,6 +523,7 @@ def _select(candidates: list[dict], metric: str) -> dict:
 
 def _derived_methods(
     fold: Fold, config: RollingSettings, selections: list, rows: list, errors: list,
+    progress: Callable[[str], None],
 ) -> dict:
     """Growth-adjusted last year and its combination with a learned model, chosen on earlier blocks only."""
     tuning_window = {
@@ -548,6 +549,7 @@ def _derived_methods(
     partner_candidates = []
     partner_tuning = {}
     for model in COMBINED_PARTNER_MODELS:
+        progress(f"Combined: testing {config.label(model)} as a partner")
         for params in combined_partner_candidates(model):
             try:
                 predictions = _predictions(model, params, fold.tuning, config.horizon)
@@ -569,6 +571,7 @@ def _derived_methods(
     partner = selected_partner["model"]
     partner_settings = selected_partner["settings"]
     selected_partner_tuning = partner_tuning[(partner, str(partner_settings))]
+    progress(f"Combined: evaluating the blend with {config.label(partner)}")
     try:
         partner_evaluation = _predictions(partner, partner_settings, fold.evaluation, config.horizon)
     except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
@@ -731,16 +734,19 @@ def run_evaluation(
     derived = {}
     split_choice = None
     for completed, fold in enumerate(plan.folds):
+        def report(step: str) -> None:
+            if progress is not None:
+                progress(f"FY {fold.year}: {step}", completed, len(plan.folds))
+
         tuned_tuning, tuned_evaluation, tuned_scores = {}, {}, {}
         for model in config.models:
             if model in ("sarimax", "gradient_boosting_live") and model not in config.included_methods:
                 continue
-            if progress is not None:
-                progress(f"FY {fold.year}: tuning and evaluating {config.label(model)}", completed, len(plan.folds))
             candidates = []
             candidate_predictions = {}
             settings_grid = config.candidates(model)
-            for params in settings_grid:
+            for index, params in enumerate(settings_grid, 1):
+                report(f"Tuning {config.label(model)} (candidate {index} of {len(settings_grid)})")
                 try:
                     predictions = _predictions(model, params, fold.tuning, config.horizon)
                     score = _metrics(predictions)
@@ -763,6 +769,7 @@ def run_evaluation(
                 "tuning_last": (fold.tuning[-1].start + timedelta(weeks=config.horizon - 1)).isoformat(),
                 "candidates": candidates,
             })
+            report(f"Evaluating {config.label(model)} on held-out weeks")
             variants = (("Default", settings_grid[0]), ("Tuned", winner["settings"]))
             prediction_cache = {}
             for variant, params in variants:
@@ -775,8 +782,7 @@ def run_evaluation(
                         tuned_evaluation[model] = prediction_cache[key]
                 except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
                     errors.append({"year": fold.year, "model": model, "variant": variant, "error": str(exc)})
-        if progress is not None:
-            progress(f"FY {fold.year}: comparing baselines and combined forecasts", completed, len(plan.folds))
+        report("Comparing reference methods")
         for model in ("previous_week", "four_week_mean"):
             if model in config.included_methods:
                 rows.extend(
@@ -787,10 +793,11 @@ def run_evaluation(
             {**row, "model": "seasonal_naive", "variant": "Baseline"}
             for row in _predictions("seasonal_naive", {}, fold.evaluation, config.horizon)
         )
-        derived = _derived_methods(fold, config, selections, rows, errors)
+        derived = _derived_methods(fold, config, selections, rows, errors, report)
         if plan.split:
             partners = [model for model in tuned_scores if model in tuned_evaluation]
             partner = min(partners, key=lambda model: tuned_scores[model]) if partners else None
+            report("Evaluating customer split")
             split_choice = _split_method(
                 plan, fold, config, events, event_types, partner, latest.get(partner) if partner else None,
                 selections, rows, errors,

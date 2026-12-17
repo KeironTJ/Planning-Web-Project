@@ -33,9 +33,10 @@ from .weekly_intake import REQUIRED_FIELDS, RULES, explore_intake_history
 
 logger = logging.getLogger(__name__)
 TIMEOUT = timedelta(hours=6)
+QUIET_AFTER = timedelta(minutes=5)
+ACTIVE_STATUSES = ("queued", "running", "cancelling")
 # Research runs waiting behind the active run; each still runs one at a time.
 MAX_QUEUED = 10
-CANCELLED = "Cancelled before it started."
 
 
 def dependencies_available() -> bool:
@@ -59,11 +60,23 @@ def _activated_at(run: ForecastExperiment) -> datetime:
     return _aware(datetime.fromisoformat(value) if value else run.requested_at)
 
 
+def run_is_quiet(run: ForecastExperiment, now: datetime) -> bool:
+    if run.active_key != "active" or run.status not in ACTIVE_STATUSES:
+        return False
+    milestone = ((run.display_summary or {}).get("progress") or {}).get("updated_at")
+    activity_at = _aware(datetime.fromisoformat(milestone)) if milestone else _activated_at(run)
+    return now - activity_at >= QUIET_AFTER
+
+
 def _expire_stale(now: datetime) -> None:
-    for run in ForecastExperiment.query.filter_by(active_key="active").all():
+    for run in ForecastExperiment.query.options(defer(ForecastExperiment.result)).filter_by(active_key="active"):
         if _activated_at(run) < now - TIMEOUT:
-            run.status, run.active_key, run.finished_at = "failed", None, now
-            run.error = "The run exceeded six hours or was interrupted. Start a new run."
+            db.session.execute(
+                update(ForecastExperiment)
+                .where(ForecastExperiment.id == run.id, ForecastExperiment.active_key == "active")
+                .values(status="failed", active_key=None, finished_at=now,
+                        error="The run exceeded six hours or was interrupted. Start a new run.")
+            )
 
 
 def _waiting_query():
@@ -100,7 +113,7 @@ def sealed_state(extract: ForecastDataExtract) -> dict:
             if run.extract_id == extract.id:
                 cohort.append(run.id)
             continue
-        if run.status not in {"queued", "running", "completed"}:
+        if run.status not in (*ACTIVE_STATUSES, "completed"):
             continue
         first, last = settings.get("evaluation_start"), settings.get("evaluation_end")
         if first and last and date.fromisoformat(first) <= end and date.fromisoformat(last) >= start:
@@ -336,10 +349,12 @@ def research_worker(once: bool) -> None:
             except KeyboardInterrupt:
                 db.session.execute(
                     update(ForecastExperiment)
-                    .where(ForecastExperiment.id == run_id, ForecastExperiment.active_key == "active")
+                    .where(ForecastExperiment.id == run_id, ForecastExperiment.active_key == "active",
+                           ForecastExperiment.status.in_(("queued", "running")))
                     .values(status="failed", active_key=None, finished_at=datetime.now(timezone.utc),
                             error="The research worker stopped during this run. Revise and resubmit it.")
                 )
+                _acknowledge_cancellation(run_id)
                 db.session.commit()
                 return
         if once:
@@ -348,15 +363,56 @@ def research_worker(once: bool) -> None:
             time.sleep(10)
 
 
-def cancel_queued(run: ForecastExperiment, user) -> None:
-    if run.status != "queued" or run.active_key is not None:
-        raise ValidationError("Only runs still waiting in the queue can be cancelled.")
-    run.status, run.error, run.finished_at = "failed", CANCELLED, datetime.now(timezone.utc)
+def cancel_run(run: ForecastExperiment, user, reason: str, *, release: bool, confirmed: bool) -> str:
+    if run.kind != "tuning" or run.status not in ACTIVE_STATUSES:
+        raise ValidationError("Only queued or active research runs can be cancelled.")
+    reason = reason.strip()
+    if len(reason) > 1000:
+        raise ValidationError("Keep the cancellation reason to 1,000 characters or fewer.")
+    now = datetime.now(timezone.utc)
+    summary = run.display_summary or {}
+    cancellation = dict(summary.get("cancellation") or {})
+    conditions = [
+        ForecastExperiment.id == run.id, ForecastExperiment.status == run.status,
+        ForecastExperiment.active_key == run.active_key,
+    ]
+    if release:
+        if not confirmed or not run_is_quiet(run, now):
+            raise ValidationError("Release only a quiet run after confirming its worker has stopped.")
+        conditions.append(
+            ForecastExperiment.display_summary["progress"]["updated_at"].as_string()
+            == (summary.get("progress") or {}).get("updated_at")
+        )
+        cancellation.update(released=True, release_reason=reason)
+        action, status = "forecast_experiment_released", "cancelled"
+    elif run.status == "cancelling":
+        raise ValidationError("Cancellation has already been requested for this run.")
+    else:
+        cancellation["reason"] = reason
+        if run.status == "running":
+            action, status = "forecast_experiment_cancel_requested", "cancelling"
+        else:
+            action, status = "forecast_experiment_cancelled", "cancelled"
+    terminal = {"active_key": None, "finished_at": now} if status == "cancelled" else {}
+    changed = db.session.execute(update(ForecastExperiment).where(*conditions).values(
+        status=status, display_summary={**summary, "cancellation": cancellation}, **terminal,
+    )).rowcount
+    if changed != 1:
+        raise ValidationError("The run's state changed. Check its current status before trying again.")
     db.session.add(AuditLog(
-        user_id=getattr(user, "id", None), action="forecast_experiment_cancelled",
-        resource="forecast_experiment", details=json.dumps({"experiment_id": run.id}),
+        user_id=user.id, action=action, resource="forecast_experiment",
+        details=json.dumps({"experiment_id": run.id, "reason": reason}),
     ))
     db.session.commit()
+    return status
+
+
+def _acknowledge_cancellation(run_id: int) -> None:
+    db.session.execute(
+        update(ForecastExperiment)
+        .where(ForecastExperiment.id == run_id, ForecastExperiment.status == "cancelling")
+        .values(status="cancelled", active_key=None, finished_at=datetime.now(timezone.utc))
+    )
 
 
 def _extract_rows(extract: ForecastDataExtract) -> list[dict]:
@@ -829,6 +885,10 @@ def _tuning_result_for_extract(
     }
 
 
+class _RunStopped(Exception):
+    """The worker no longer has a running experiment to update."""
+
+
 def _execute_experiment(app, run_id: int) -> None:
     with app.app_context():
         kind = "comparison"
@@ -860,12 +920,14 @@ def _execute_experiment(app, run_id: int) -> None:
                         "message": message, "completed": completed, "total": total,
                         "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                     }
-                    db.session.execute(
+                    updated = db.session.execute(
                         update(ForecastExperiment)
                         .where(ForecastExperiment.id == run_id, ForecastExperiment.status == "running")
                         .values(display_summary=summary)
-                    )
+                    ).rowcount
                     db.session.commit()
+                    if updated != 1:
+                        raise _RunStopped
 
                 report_progress("Preparing evaluation data", 0, 0)
                 result = _rolling_result_for_extract(
@@ -892,6 +954,8 @@ def _execute_experiment(app, run_id: int) -> None:
                         display_summary=_completed_summary(run, result) if kind == "tuning" else None)
             )
             db.session.commit()
+        except _RunStopped:
+            db.session.rollback()
         except Exception as exc:
             db.session.rollback()
             logger.exception("Forecast experiment %d failed", run_id)
@@ -908,6 +972,8 @@ def _execute_experiment(app, run_id: int) -> None:
             )
             db.session.commit()
         try:
+            _acknowledge_cancellation(run_id)
+            db.session.commit()
             dispatch_queue(app)
         except Exception:
             db.session.rollback()

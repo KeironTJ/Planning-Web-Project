@@ -62,9 +62,9 @@ from .models import (
     ForecastReleaseAdjustment, ForecastRowExclusion,
 )
 from .experiments import (
-    DECISIONS, MAX_QUEUED, cancel_queued, champion_challenger, dependencies_available, diagnose_run,
+    ACTIVE_STATUSES, DECISIONS, MAX_QUEUED, cancel_run, champion_challenger, dependencies_available, diagnose_run,
     dispatch_queue, estimate_rolling, launch_experiment, queue_state, record_decision, sealed_state,
-    research_allowed, research_shortlist, shortlist_options, start_experiment, summarise_run, target_options,
+    research_allowed, research_shortlist, run_is_quiet, shortlist_options, start_experiment, summarise_run, target_options,
     update_shortlist,
 )
 from .issued_forecasts import save_issued_forecast
@@ -909,9 +909,44 @@ def experiment_tuning():
     return _tuning_page()
 
 
+def _tuning_status(run: ForecastExperiment) -> dict:
+    summary = run.display_summary or {}
+    progress = summary.get("progress") or {}
+    status = run.status
+    position = None
+    if status == "queued":
+        if run.active_key is None:
+            position = next((index for index, item in enumerate(queue_state()["waiting"], 1)
+                             if item.id == run.id), None)
+            message = "Waiting for the research worker."
+        else:
+            message = "Starting the experiment."
+    else:
+        message = progress.get("message", "Waiting for the first progress update.")
+    updated_at = progress.get("updated_at")
+    return {
+        "status": status, "message": message, "position": position,
+        "quiet": run_is_quiet(run, datetime.now(timezone.utc)),
+        "updated_at": updated_at, "completed": progress.get("completed", 0), "total": progress.get("total", 0),
+    }
+
+
+@forecasting_bp.get("/experiments/runs/<int:run_id>/status")
+@login_required
+@permission_required("view_planning")
+def experiment_tuning_status(run_id: int):
+    run = ForecastExperiment.query.options(defer(ForecastExperiment.result)).filter_by(
+        id=run_id, kind="tuning",
+    ).first_or_404()
+    response = jsonify(_tuning_status(run))
+    response.cache_control.no_store = True
+    return response
+
+
 def _tuning_page(form_values=None, extract_id=None):
     live_research = current_app.config["APP_ENVIRONMENT"] == "production"
-    if not live_research and dependencies_available():
+    dependencies = dependencies_available()
+    if not live_research and dependencies:
         # Recover the queue if the previous worker was interrupted before it could hand over.
         dispatch_queue(current_app._get_current_object())
     extract_id = extract_id if extract_id is not None else request.args.get("extract_id", type=int)
@@ -929,9 +964,12 @@ def _tuning_page(form_values=None, extract_id=None):
     run_id = request.args.get("run_id", type=int)
     if "run_id" in request.args and (run_id is None or run_id < 1):
         abort(400, description="Choose a valid tuning run.")
-    run = next((item for item in runs if item.id == run_id), None) if run_id else (runs[0] if runs else None)
-    if run_id and run is None:
+    selected = next((item for item in runs if item.id == run_id), None)
+    if run_id and selected is None:
         abort(404)
+    copy_id = request.args.get("copy_from", type=int)
+    creating = form_values is not None or request.args.get("new") == "1" or "copy_from" in request.args
+    run = None if creating else selected
     prediction_page = request.args.get("prediction_page", type=int)
     if "prediction_page" in request.args:
         if prediction_page is None or prediction_page < 1:
@@ -970,8 +1008,9 @@ def _tuning_page(form_values=None, extract_id=None):
         "name": "", "question": "", "scope": "company", "scope_keys": [], "split_customers": [],
         "review_periods": "Winter, 12-01, 02-29\nSpring, 03-01, 05-31\nSummer, 06-01, 08-31\nAutumn, 09-01, 11-30",
     }
-    copy_id = request.args.get("copy_from", type=int)
     source = next((item for item in runs if item.id == copy_id), None) if copy_id else None
+    if "copy_from" in request.args and source is None:
+        abort(404)
     if form_values is None and source is not None and (source.result or {}).get("schema") == "rolling-v1":
         # Start a new experiment from an earlier one so each change can be tested in turn.
         saved = source.result["settings"]
@@ -1016,9 +1055,13 @@ def _tuning_page(form_values=None, extract_id=None):
         defaults["scope_keys"] = form_values.getlist(
             "scope_groups" if form_values.get("scope") == "customer_group" else "scope_customers"
         )
-    options = target_options(extract)
+    can_manage = current_user.has_permission("manage_planning")
+    options = (
+        _cached(("tuning-targets", *_extract_key(extract)), lambda: target_options(extract))
+        if extract is not None and creating and can_run and can_manage and dependencies else {}
+    )
     summaries = {}
-    for item in runs:
+    for item in ([run] if run else [] if creating else runs):
         if item.status != "completed":
             continue
         if item.display_summary is not None:
@@ -1041,10 +1084,11 @@ def _tuning_page(form_values=None, extract_id=None):
     )
     queue = queue_state()
     return render_template(
-        "forecasting/tuning.html", title="Tune models", extract=extract, runs=runs, run=run,
+        "forecasting/tuning.html", title="Model research", extract=extract, runs=runs, run=run, creating=creating,
+        run_status=_tuning_status(run) if run and run.status in ACTIVE_STATUSES else None,
         controls=defaults, configurable_models=MODEL_NAMES, default_search=DEFAULT_SEARCH,
         method_labels=method_labels, core_models=CORE_MODELS, optional_methods=OPTIONAL_METHODS,
-        shortlist=research_shortlist() if can_run and current_user.has_permission("manage_planning") else [],
+        shortlist=research_shortlist() if creating and can_run and can_manage and dependencies else [],
         live_research=live_research,
         shortlist_options=shortlist_options,
         primary_models=PRIMARY_MODELS, aggregation_levels=AGGREGATION_LEVELS,
@@ -1053,7 +1097,8 @@ def _tuning_page(form_values=None, extract_id=None):
         summaries=summaries, decisions=DECISIONS,
         diagnostics=diagnose_run(run.result) if run and run.status == "completed" else None,
         paired_intervals=paired_intervals,
-        headline=headline, sealed=sealed, queue=queue, purposes=PURPOSES, focus_form=form_values is not None,
+        headline=headline, sealed=sealed, queue=queue, active_statuses=ACTIVE_STATUSES, purposes=PURPOSES,
+        focus_form=form_values is not None,
         live_specifications=LIVE_SPECIFICATIONS, live_labels=LIVE_LABELS, max_queued=MAX_QUEUED,
         prediction_rows=prediction_rows,
         prediction_count=prediction_count,
@@ -1063,9 +1108,9 @@ def _tuning_page(form_values=None, extract_id=None):
         models=_EXPERIMENT_MODELS | MODEL_NAMES | DERIVED_METHODS | {
             "customer_sum": "Customer-level total", "customer_group_sum": "Customer-group total",
         },
-        can_manage=current_user.has_permission("manage_planning"),
+        can_manage=can_manage,
         can_run=can_run,
-        dependencies=dependencies_available(),
+        dependencies=dependencies,
     )
 
 
@@ -1296,7 +1341,7 @@ def experiment_tuning_start(extract_id: int):
         abort(403, description="Only rolling research is enabled in production.")
     if not dependencies_available():
         flash("Install the optional forecasting dependencies before starting an experiment.", "warning")
-        return redirect(url_for("forecasting.experiment_tuning", extract_id=extract_id))
+        return redirect(url_for("forecasting.experiment_tuning", extract_id=extract_id, new=1))
     try:
         rolling_settings = _rolling_form_settings(request.form) if request.form.get("schema") else None
         shutdown_periods = []
@@ -1386,15 +1431,24 @@ def experiment_tuning_estimate(extract_id: int):
 @permission_required("view_planning")
 @permission_required("manage_planning")
 def experiment_cancel(run_id: int):
-    run = ForecastExperiment.query.with_for_update().get_or_404(run_id)
+    run = ForecastExperiment.query.options(defer(ForecastExperiment.result)).filter_by(
+        id=run_id, kind="tuning",
+    ).with_for_update().first_or_404()
+    release = request.form.get("release") == "1"
     try:
-        cancel_queued(run, current_user)
+        status = cancel_run(
+            run, current_user, request.form.get("reason", ""), release=release,
+            confirmed=request.form.get("worker_stopped") == "1",
+        )
     except ValidationError as exc:
         db.session.rollback()
         flash(str(exc), "warning")
     else:
-        flash(f"Run {run.id} was removed from the queue.", "success")
-    return redirect(url_for("forecasting.experiment_tuning", extract_id=run.extract_id))
+        if status == "cancelling":
+            flash(f"Cancellation requested for run {run.id}. The worker will stop at its next checkpoint.", "info")
+        else:
+            flash(f"Run {run.id} was cancelled.", "success")
+    return redirect(url_for("forecasting.experiment_tuning", extract_id=run.extract_id, run_id=run.id))
 
 
 @forecasting_bp.post("/experiments/runs/<int:run_id>/shortlist")

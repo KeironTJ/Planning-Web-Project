@@ -631,9 +631,30 @@ and `journalctl -u planning-research.service -n 50 --no-pager`. To verify, use
 an existing waiting run (do not queue it again), or queue a small Explore run
 on a LIVE extract. Check that it moves from waiting to running to completed and
 that the issued log is unchanged. Without a worker, jobs stay queued.
-While a rolling run is active, **Refresh run status** shows its latest milestone,
-including the current model or component build. The bar counts completed
-evaluation blocks, not elapsed time; fits can take very different amounts of time.
+**Model research** opens the experiment log. Use **New experiment** to configure
+a run, or open a saved run to view its progress, results or failure. **Revise**
+copies settings into a new experiment without changing the saved run.
+The sub-menu highlights the current view; links to other areas are under
+**Related AI Tools pages**.
+Customer and group choices are read from the saved extract on first use and
+reused on subsequent visits served by the same web process.
+The form follows six numbered steps. Review **Advanced modelling** before
+**Check and run** if you need to change the target, aggregation or scenario.
+Its panels separate what is scored (**Forecast target**) from how the
+whole-company total is built (from parts or by splitting out specific
+customers). Growth scenarios and the tuning metric have their own panels.
+The selected run page checks status every five seconds while visible, showing
+queue position, the current step and the last milestone as applicable. The bar
+counts completed evaluation blocks, not elapsed time. After five minutes without
+a milestone it warns that a fit could still be running; it does not mark the run
+failed or release its slot.
+Users with manage planning permission can select **Cancel run** on a waiting
+or running experiment and optionally record why. Waiting runs are cancelled
+immediately; running experiments release the slot when the worker reaches its
+next checkpoint. For a quiet run whose worker has actually stopped, use
+**Release a stopped run** and confirm the worker is no longer processing that
+experiment. This frees the slot without waiting six hours but does not stop a
+fit that is still running. Reasons are kept on the run and in the audit log.
 Deploy between jobs: a normal service stop interrupts the current experiment
 and marks it failed for resubmission. Waiting jobs survive. After a hard
 crash the existing six-hour stale-run check releases the slot. Neither

@@ -2,13 +2,29 @@
 {% macro number_input(key, label, low, high, width='col-md-3') %}
 <div class="{{ width }}"><label class="form-label" for="{{ key }}">{{ label }}</label><input class="form-control" type="number" id="{{ key }}" name="{{ key }}" min="{{ low }}" max="{{ high }}" value="{{ controls[key] }}" required></div>
 {% endmacro %}
+{% macro step(id, title) %}
+<section class="card mb-3" id="{{ id }}" aria-labelledby="{{ id }}-title">
+  <h3 class="card-header h5 mb-0" id="{{ id }}-title">{{ title }}</h3>
+  <div class="card-body">{{ caller() }}</div>
+</section>
+{% endmacro %}
+{% macro disclosure(title, description=none, expanded=false) %}
+<details class="border rounded mb-3"{% if expanded %} open{% endif %}>
+  <summary class="fw-semibold px-3 py-2">{{ title }}{% if description %}
+    <span class="d-block ps-3 small fw-normal text-muted">{{ description }}</span>
+  {% endif %}</summary>
+  <div class="px-3 pb-3">{{ caller() }}</div>
+</details>
+{% endmacro %}
+
+{% call step('experiment-purpose', '1. Purpose') %}
 <div class="row g-3 mb-3">
   <div class="col-md-4"><label class="form-label" for="name">Experiment name</label><input class="form-control" id="name" name="name" maxlength="120" value="{{ controls.name }}" placeholder="e.g. Does tuned SARIMA beat the live order?"></div>
   <div class="col-md-8"><label class="form-label" for="question">Business question</label><textarea class="form-control" id="question" name="question" rows="2" maxlength="1000" placeholder="What would change a planning decision?">{{ controls.question }}</textarea></div>
 </div>
 
-<fieldset class="border rounded p-3 mb-3">
-  <legend class="fs-6 float-none w-auto px-1 mb-0">1. Purpose</legend>
+<fieldset>
+  <legend class="fs-6">Research purpose</legend>
   {% for key, label in purposes.items() %}
   <div class="form-check form-check-inline"><input class="form-check-input" type="radio" name="purpose" id="purpose_{{ key }}" value="{{ key }}"{% if controls.purpose == key %} checked{% endif %}><label class="form-check-label" for="purpose_{{ key }}">{{ label }}</label></div>
   {% endfor %}
@@ -16,10 +32,10 @@
     <strong>Sealed confirmation</strong>: score a preselected challenger on the final {{ sealed.weeks if sealed else 26 }} weeks ({{ sealed.start | uk_date if sealed }}&ndash;{{ sealed.end | uk_date if sealed }}). Evaluation dates are set automatically.</p>
   {% if sealed and sealed.overlaps %}<p class="small text-warning mb-0 mt-1" data-purpose-note="confirm">Runs {{ sealed.overlaps | map(attribute='id') | join(', ') }} have evaluation ranges that overlap this window. Check what was already evaluated before treating the result as independent evidence.</p>{% endif %}
 </fieldset>
+{% endcall %}
 
-<fieldset class="border rounded p-3 mb-3" id="model-builder-fieldset">
-  <legend class="fs-6 float-none w-auto px-1 mb-0">2. Models</legend>
-  <h3 class="h6 mt-2">Reference methods</h3>
+{% call step('model-builder-fieldset', '2. Models') %}
+  <h4 class="h6">Reference methods</h4>
   <p class="small text-muted mb-2">Same week last year is always included as the locked live baseline. Tick the references you want to compare; the experiment scores them on the same forecast weeks as your configurations.</p>
   <input type="hidden" name="included_methods_present" value="1">
   <div class="table-responsive"><table class="table table-sm align-middle mb-3" id="core-models">
@@ -37,7 +53,7 @@
     </tbody>
   </table></div>
 
-  <h3 class="h6">Your model configurations <span class="badge text-bg-light border fw-normal" id="config-count"></span></h3>
+  <h4 class="h6">Your model configurations <span class="badge text-bg-light border fw-normal" id="config-count"></span></h4>
   <p class="small text-muted mb-2">Each saved configuration is scored as its own method against the core. Give a setting one value to test a <strong>fixed</strong> configuration, or several values to let the run <strong>tune</strong> it on earlier weeks only (up to 32 combinations per configuration). Add the same type more than once to compare configurations side by side.</p>
   <div class="table-responsive"><table class="table table-sm align-middle mb-2" id="config-table">
     <thead><tr><th>Name</th><th>Type</th><th>Settings</th><th class="text-end">Candidates</th><th class="text-end">Actions</th></tr></thead>
@@ -49,9 +65,8 @@
       <select class="form-select" id="add-model-type"></select></div>
     <div class="col-auto"><button class="btn btn-primary" type="button" id="add-model-button">Add model&hellip;</button></div>
   </div>
-  <details class="border rounded p-2 mb-2">
-    <summary>Research shortlist across extracts ({{ shortlist | length }})</summary>
-    <p class="small text-muted mt-2">Shortlist a model below a completed run's scores. Reuse copies the model only. Check this experiment's inputs, target and dates. The source score belongs to the recipe, not the final settings alone. Auto ARIMA still selects orders at each fit.</p>
+  {% call disclosure('Research shortlist across extracts (' ~ (shortlist | length) ~ ')') %}
+    <p class="small text-muted">Shortlist a model below a completed run's scores. Reuse copies the model only. Check this experiment's inputs, target and dates. The source score belongs to the recipe, not the final settings alone. Auto ARIMA still selects orders at each fit.</p>
     {% for item in shortlist %}
     <div class="border-top py-2 small">
       <strong>{{ item.name }}</strong> &middot;
@@ -63,7 +78,7 @@
       <button type="button" class="btn btn-sm btn-outline-primary" data-shortlist="{{ loop.index0 }}" data-mode="fixed">Use {{ item.year }} final settings</button>
     </div>
     {% endfor %}
-  </details>
+  {% endcall %}
   <div id="config-editor" class="card border-primary mb-2" hidden aria-live="polite"></div>
   <p id="config-problem" class="small text-danger mb-2" role="alert" hidden></p>
 
@@ -75,20 +90,20 @@
     'defaults': default_search, 'segmentation': segmentation_models | list, 'shortlist': shortlist,
     'segmentation_selected': controls.segmentation_model or '',
   } | tojson }}</script>
-  <p class="small text-muted mt-2 mb-0">Results compare the best live method (the champion) with the best of your configurations (the challenger) on identical weeks. Choosing the best of many configurations on the same weeks is itself a selection: confirm the winner in a sealed run.</p>
-  <details class="mt-2"><summary class="small">Saved settings as JSON (for the report appendix)</summary><pre class="small bg-body-tertiary border rounded p-2 mt-2 mb-0" id="search-preview">{{ controls.search }}</pre></details>
-</fieldset>
+  <p class="small text-muted mt-2">Results compare the best live method (the champion) with the best of your configurations (the challenger) on identical weeks. Choosing the best of many configurations on the same weeks is itself a selection: confirm the winner in a sealed run.</p>
+  {% call disclosure('Saved settings as JSON (for the report appendix)') %}
+  <pre class="small bg-body-tertiary border rounded p-2 mb-0" id="search-preview">{{ controls.search }}</pre>
+  {% endcall %}
+{% endcall %}
 
-<fieldset class="border rounded p-3 mb-3">
-  <legend class="fs-6 float-none w-auto px-1 mb-0">3. Inputs</legend>
+{% call step('experiment-inputs', '3. Inputs') %}
   <div class="form-check"><input class="form-check-input" type="checkbox" id="shutdown_zero" name="shutdown_zero" value="1"{% if controls.shutdown_zero %} checked{% endif %}><label class="form-check-label" for="shutdown_zero">Treat recorded Christmas shutdown weeks with no orders as zero intake</label></div>
   <div class="form-check"><input class="form-check-input" type="checkbox" name="event_types" value="shutdown" id="use_shutdown"{% if 'shutdown' in controls.event_types %} checked{% endif %}><label class="form-check-label" for="use_shutdown">Use recorded shutdowns as a feature</label></div>
   <div class="form-check"><input class="form-check-input" type="checkbox" name="event_types" value="promotion" id="use_promotion"{% if 'promotion' in controls.event_types %} checked{% endif %}><label class="form-check-label" for="use_promotion">Use recorded promotions as a feature</label></div>
   <p class="small text-muted mt-2 mb-0">Shutdowns come from the <a href="{{ url_for('forecasting.business_events', extract_id=extract.id) }}">business calendar</a>; only weeks with no releases become zero. SARIMAX and Auto ARIMA always include the company shutdown flag, as live does. Promotion features need SARIMAX, Auto ARIMA or the business-event boosting model, and historical examples before each evaluation fold.</p>
-</fieldset>
+{% endcall %}
 
-<fieldset class="border rounded p-3 mb-3">
-  <legend class="fs-6 float-none w-auto px-1 mb-0">4. Evaluation design</legend>
+{% call step('experiment-evaluation', '4. Evaluation design') %}
   {{ design_timeline(controls, sealed, live=true) }}
   <div class="row g-2 mt-1">
     {% for key, label in [('training_start','Earliest training date'), ('tuning_start','First tuning origin'), ('evaluation_start','Evaluation start'), ('evaluation_end','Evaluation end (inclusive)')] %}
@@ -100,37 +115,43 @@
     <div class="col-md-3"><label class="form-label" for="window">Training window</label><select class="form-select" id="window" name="window"><option value="expanding"{% if controls.window == 'expanding' %} selected{% endif %}>Expanding from earliest date</option><option value="fixed"{% if controls.window == 'fixed' %} selected{% endif %}>Fixed-length rolling window</option></select></div>
     {{ number_input('window_weeks', 'Fixed window (weeks; ignored for expanding)', 52, 520) }}
   </div>
-  <p class="small text-muted mt-2 mb-0">Walk-forward: each evaluation year chooses parameters only on origins whose whole horizon finished before that year, then every model refits on all data before each evaluation origin. Later years may therefore tune on earlier evaluation years; no model ever sees its own target. All methods are scored on the same origin-target pairs, and the seasonal baseline needs the prior-year financial week inside the training window.</p>
-  <details class="mt-2"><summary class="small">Seasonal and business-period comparisons</summary>
-    <label class="form-label mt-2" for="review_periods">Review periods (one per line)</label>
+  <p class="small text-muted mt-2">Walk-forward: each evaluation year chooses parameters only on origins whose whole horizon finished before that year, then every model refits on all data before each evaluation origin. Later years may therefore tune on earlier evaluation years; no model ever sees its own target. All methods are scored on the same origin-target pairs, and the seasonal baseline needs the prior-year financial week inside the training window.</p>
+  {% call disclosure('Seasonal and business-period comparisons') %}
+    <label class="form-label" for="review_periods">Review periods (one per line)</label>
     <textarea class="form-control font-monospace" id="review_periods" name="review_periods" rows="4" placeholder="Christmas run-in, 11-01, 12-31&#10;Year-end, 12-20, 01-10">{{ controls.review_periods }}</textarea>
-    <p class="small text-muted">Use <code>Label, MM-DD, MM-DD</code> for yearly periods or <code>Label, YYYY-MM-DD, YYYY-MM-DD</code> for one-off dates. Periods group errors by target-week start date.</p>
-  </details>
-</fieldset>
+    <p class="small text-muted mb-0 mt-2">Use <code>Label, MM-DD, MM-DD</code> for yearly periods or <code>Label, YYYY-MM-DD, YYYY-MM-DD</code> for one-off dates. Periods group errors by target-week start date.</p>
+  {% endcall %}
+{% endcall %}
 
-<fieldset class="border rounded p-3 mb-3">
-  <legend class="fs-6 float-none w-auto px-1 mb-0">5. Run size</legend>
-  <p class="small text-muted">Each candidate is refitted at every tuning origin, and both Default and Tuned at every evaluation origin, so fits grow with the values in each configuration. Auto ARIMA also searches orders inside every fit, so it is much slower per fit.</p>
-  <div class="row g-2 align-items-end">
-    {{ number_input('fit_budget', 'Maximum model fits', 1, 10000) }}
-    <div class="col-md-9"><button class="btn btn-outline-secondary" type="button" id="estimate-run" data-url="{{ url_for('forecasting.experiment_tuning_estimate', extract_id=extract.id) }}">Check run size</button>
-      <span class="small text-muted ms-2">Counts fits for these settings without saving or queueing anything.</span></div>
-  </div>
-  <div id="estimate-result" class="small mt-2" role="status" aria-live="polite"></div>
-</fieldset>
+{% set custom_target = controls.scope != 'company' %}
+{% set custom_metric = controls.metric != 'wape' %}
+<details id="advanced-modelling" class="card mb-3"{% if custom_target or controls.aggregation_levels or controls.split_customers or controls.planned_growth or custom_metric %} open{% endif %}>
+  <summary class="card-header h5 mb-0">5. Advanced modelling <span class="badge rounded-pill text-bg-secondary align-middle">Optional</span></summary>
+  <div class="card-body pb-0">
+  <p class="small text-muted">Expand the options you need. The default experiment forecasts the whole company directly.</p>
 
-<details id="advanced-modelling" class="border rounded p-3 mb-3"{% if controls.scope != 'company' or controls.aggregation_levels or controls.split_customers or controls.planned_growth %} open{% endif %}>
-  <summary class="fw-semibold">Advanced: build the total, alternative targets and scenarios</summary>
-  <fieldset class="mt-3 mb-3">
-    <legend class="fs-6">How to build the total</legend>
+  {% call disclosure('Forecast target', 'Choose what to score: the whole company or just selected customers or groups.', custom_target) %}
+    <label class="form-label" for="scope">Target series (weekly net GBP)</label>
+    <select class="form-select mb-2" id="scope" name="scope">
+      {% for key, label in target_scopes.items() %}<option value="{{ key }}"{% if controls.scope == key %} selected{% endif %}{% if key != 'company' and key not in target_options %} disabled{% endif %}>{{ label }}{% if key != 'company' and key not in target_options %} (not captured in this extract){% endif %}</option>{% endfor %}
+    </select>
+    <div class="row g-2">
+      {% if 'customers' in target_options %}<div class="col-md-6"><label class="form-label" for="scope_customers">Selected customers</label><select class="form-select" id="scope_customers" name="scope_customers" multiple size="5">{% for key, label in target_options.customers.items() %}<option value="{{ key }}"{% if controls.scope == 'customers' and key in controls.scope_keys %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>{% endif %}
+      {% if 'customer_group' in target_options %}<div class="col-md-6"><label class="form-label" for="scope_groups">Selected Epicor customer groups</label><select class="form-select" id="scope_groups" name="scope_groups" multiple size="5">{% for key, label in target_options.customer_group.items() %}<option value="{{ key }}"{% if controls.scope == 'customer_group' and key in controls.scope_keys %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>{% endif %}
+    </div>
+    <p class="small text-muted mb-0 mt-2">When targeting a subset, leave both company-total options below off. Unavailable weeks and unassigned value are excluded.</p>
+  {% endcall %}
+
+  {% call disclosure('Build the company total from parts', 'Compare a direct company forecast with separate customer or group forecasts added together.', controls.aggregation_levels) %}
     <input type="hidden" name="aggregation_controls" value="1">
-    <p class="small mb-2">Company-wide models are always compared. Optionally build the same company total from separate customer or group models.</p>
+    <p class="small text-muted mb-2">Requires a whole-company target. This adds a comparison; it does not replace the direct company forecast.</p>
     <div class="row g-3">
-      <div class="col-md-6">
+      <fieldset class="col-md-6">
+        <legend class="fs-6">Build and sum forecasts by</legend>
         {% for key, label in aggregation_levels.items() %}
-        <div class="form-check"><input class="form-check-input" type="checkbox" id="aggregate_{{ key }}" name="aggregation_levels" value="{{ key }}"{% if key in controls.aggregation_levels %} checked{% endif %}{% if key not in target_options %} disabled{% endif %}><label class="form-check-label" for="aggregate_{{ key }}">{{ label }} &rarr; sum{% if key not in target_options %} (not captured){% endif %}</label></div>
+        <div class="form-check"><input class="form-check-input" type="checkbox" id="aggregate_{{ key }}" name="aggregation_levels" value="{{ key }}"{% if key in controls.aggregation_levels %} checked{% endif %}{% if key not in target_options %} disabled{% endif %}><label class="form-check-label" for="aggregate_{{ key }}">{{ label }}{% if key not in target_options %} (not captured){% endif %}</label></div>
         {% endfor %}
-      </div>
+      </fieldset>
       <div class="col-md-6">
         <label class="form-label" for="segmentation_model">Model for customer/group components</label>
         <select class="form-select" name="segmentation_model" id="segmentation_model">
@@ -141,33 +162,43 @@
       {{ number_input('customer_limit', 'Top customers (0 = all prior-known)', 0, 100) }}
       <div class="col-md-9"><p class="small text-muted mb-0">Customer totals use the top customers by prior value plus a remainder for all other value. Group totals use every captured Epicor group. Components tune on earlier MAE; their fits count against the budget.</p></div>
     </div>
-  </fieldset>
+  {% endcall %}
+
   {% if 'customers' in target_options %}
-  <fieldset class="mb-3"><legend class="fs-6">Split forecast</legend>
-    <div class="row g-2">
-      <div class="col-md-4"><label class="form-label" for="split_customers">Forecast these customers separately</label>
-        <select class="form-select" id="split_customers" name="split_customers" multiple size="4">{% for key, label in target_options.customers.items() %}<option value="{{ key }}"{% if key in controls.split_customers %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
-      <div class="col-md-8"><p class="small text-muted mb-0">For the whole-company target: selected customers use their own same week last year; the remainder uses a growth-adjusted blend. Scores use the summed company total.</p></div>
-    </div>
-  </fieldset>
+  {% call disclosure('Split out specific customers', 'Give selected customers their own forecast while still scoring the whole company.', controls.split_customers) %}
+    <label class="form-label" for="split_customers">Customers to forecast separately</label>
+    <select class="form-select" id="split_customers" name="split_customers" multiple size="4">{% for key, label in target_options.customers.items() %}<option value="{{ key }}"{% if key in controls.split_customers %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+    <p class="small text-muted mb-0 mt-2">Requires a whole-company target. Selected customers use their own same week last year, optionally adjusted for recent growth. The rest of the business uses a growth-adjusted blend. The two parts are added together and scored as one company total.</p>
+  {% endcall %}
   {% endif %}
-  <fieldset class="mb-3"><legend class="fs-6">Alternative forecast target</legend>
-    <label class="form-label" for="scope">Target (weekly net GBP)</label>
-    <select class="form-select mb-2" id="scope" name="scope">
-      {% for key, label in target_scopes.items() %}<option value="{{ key }}"{% if controls.scope == key %} selected{% endif %}{% if key != 'company' and key not in target_options %} disabled{% endif %}>{{ label }}{% if key != 'company' and key not in target_options %} (not captured in this extract){% endif %}</option>{% endfor %}
-    </select>
-    <div class="row g-2">
-      {% if 'customers' in target_options %}<div class="col-md-6"><label class="form-label" for="scope_customers">Selected customers</label><select class="form-select" id="scope_customers" name="scope_customers" multiple size="5">{% for key, label in target_options.customers.items() %}<option value="{{ key }}"{% if controls.scope == 'customers' and key in controls.scope_keys %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>{% endif %}
-      {% if 'customer_group' in target_options %}<div class="col-md-6"><label class="form-label" for="scope_groups">Selected Epicor customer groups</label><select class="form-select" id="scope_groups" name="scope_groups" multiple size="5">{% for key, label in target_options.customer_group.items() %}<option value="{{ key }}"{% if controls.scope == 'customer_group' and key in controls.scope_keys %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>{% endif %}
+
+  {% call disclosure('Planned growth scenario', 'Show an unscored what-if forecast alongside the model forecasts.', controls.planned_growth) %}
+    <div class="row g-2 align-items-end">
+      <div class="col-md-4"><label class="form-label" for="planned_growth">Growth versus last year (%)</label>
+        <input class="form-control" type="number" step="0.1" min="-50" max="100" id="planned_growth" name="planned_growth" value="{{ controls.planned_growth }}" placeholder="e.g. 9.1"></div>
+      <div class="col-md-8"><p class="small text-muted mb-0">Leave blank to omit the scenario. It does not affect model fitting or historical scores.</p></div>
     </div>
-    <p class="small text-muted mt-2">Forecast only the selected customers or groups. Turn off summed-total comparisons for this mode. Unavailable weeks and unassigned value are excluded.</p>
-  </fieldset>
-  <div class="row g-2 mb-3 align-items-end">
-    <div class="col-md-3"><label class="form-label" for="planned_growth">Planned growth for next forecast (%)</label>
-      <input class="form-control" type="number" step="0.1" min="-50" max="100" id="planned_growth" name="planned_growth" value="{{ controls.planned_growth }}" placeholder="e.g. 9.1"></div>
-    <div class="col-md-9"><p class="small text-muted mb-0">Optional scenario alongside the next forecasts, e.g. 9.1 for growth from &pound;16.5m to &pound;18m. Shown as &ldquo;last year + planned growth&rdquo; with no historical score.</p></div>
-  </div>
-  <div class="row g-2">
-    <div class="col-md-3"><label class="form-label" for="metric">Company-model parameter-selection metric</label><select class="form-select" id="metric" name="metric"><option value="wape"{% if controls.metric == 'wape' %} selected{% endif %}>WAPE</option><option value="mae"{% if controls.metric == 'mae' %} selected{% endif %}>MAE</option></select></div>
+  {% endcall %}
+
+  {% call disclosure('Tuning metric', 'Choose how model settings are ranked on earlier tuning weeks. The default is WAPE.', custom_metric) %}
+    <div class="row g-2 align-items-end">
+      <div class="col-md-4"><label class="form-label" for="metric">Error measure for selecting settings</label><select class="form-select" id="metric" name="metric"><option value="wape"{% if controls.metric == 'wape' %} selected{% endif %}>WAPE (percentage error)</option><option value="mae"{% if controls.metric == 'mae' %} selected{% endif %}>MAE (average error in GBP)</option></select></div>
+      <div class="col-md-8"><p class="small text-muted mb-0">This applies to models for the chosen target. The models fitted separately to customer or group parts still use MAE.</p></div>
+    </div>
+  {% endcall %}
   </div>
 </details>
+
+{% call step('experiment-run', '6. Check and run') %}
+  <p class="small text-muted">Each candidate is refitted at every tuning origin, and both Default and Tuned at every evaluation origin. Auto ARIMA also searches orders inside each fit, so it can take longer.</p>
+  <div class="row g-2 align-items-end">
+    {{ number_input('fit_budget', 'Maximum model fits', 1, 10000) }}
+    <div class="col-md-9"><button class="btn btn-outline-secondary" type="button" id="estimate-run" data-url="{{ url_for('forecasting.experiment_tuning_estimate', extract_id=extract.id) }}">Check run size</button>
+      <span class="small text-muted ms-2">Counts fits without saving or queueing anything.</span></div>
+  </div>
+  <div id="estimate-result" class="small mt-2" role="status" aria-live="polite"></div>
+  <div class="d-flex flex-wrap gap-2 align-items-center border-top mt-3 pt-3">
+    <button class="btn btn-primary" type="submit">{{ 'Queue experiment' if live_research or queue.active or queue.waiting else 'Run experiment' }}</button>
+    <span class="small text-muted">Dates, inputs and fit budget are checked before saving. {% if live_research %}The worker picks up queued experiments even after you close this page.{% else %}Runs submitted while another is fitting wait in a queue.{% endif %}</span>
+  </div>
+{% endcall %}
