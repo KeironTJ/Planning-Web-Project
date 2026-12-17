@@ -1,4 +1,4 @@
-// Model research form: locked core methods plus a review list of saved model configurations.
+// Model research form: selectable live methods plus a review list of saved configurations.
 // Each configuration is one method ("<model>#<n>") with its own values; the list is saved as hidden
 // "models", "search" and "model_labels" fields.
 document.addEventListener("DOMContentLoaded", () => {
@@ -18,6 +18,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const empty = document.getElementById("config-empty");
     const counter = document.getElementById("config-count");
     const segmentation = document.getElementById("segmentation_model");
+    const includedMethods = [...form.querySelectorAll('input[name="included_methods"]')];
     const MAX_VALUES = 8;
     const MAX_CANDIDATES = 32;
     const MAX_NAME = 80;
@@ -119,7 +120,7 @@ document.addEventListener("DOMContentLoaded", () => {
         return `${data.models[base] || base}${key.includes("#") ? ` #${key.split("#")[1]}` : ""}`;
     }
 
-    // Load the saved list: core keys locked to "live" are the core; everything else is a configuration.
+    // Load locked live specifications separately from editable model configurations.
     const savedSearch = parseJson(searchInput.value, {});
     const savedLabels = parseJson(labelsInput.value, {});
     const savedKeys = [...hiddenModels.querySelectorAll('input[name="models"]')].map(input => input.value)
@@ -197,13 +198,15 @@ document.addEventListener("DOMContentLoaded", () => {
     function sync() {
         const search = {};
         const labels = {};
-        const keys = [...data.core, ...configs.map(config => config.key)];
+        const selectedMethods = new Set(includedMethods.filter(input => input.checked).map(input => input.value));
+        const activeCore = data.core.filter(key => selectedMethods.has(key));
+        const keys = [...activeCore, ...configs.map(config => config.key)];
         hiddenModels.replaceChildren(...keys.map(key => {
             const input = document.createElement("input");
             Object.assign(input, {type: "hidden", name: "models", value: key});
             return input;
         }));
-        data.core.forEach(key => { search[key] = "live"; });
+        activeCore.forEach(key => { search[key] = "live"; });
         configs.forEach(config => {
             search[config.key] = serialisedGrid(config.base, config.grid);
             labels[config.key] = config.name;
@@ -533,6 +536,7 @@ document.addEventListener("DOMContentLoaded", () => {
         const base = TYPES[typePicker.value].bases[0];
         openEditor({key: null, index: null, base, name: copyNameFor(defaultName(nextKey(base))), grid: normalise(base, data.defaults[family(base)])});
     });
+    includedMethods.forEach(input => input.addEventListener("change", sync));
     const copyNameFor = name => (configs.some(config => config.name.toLowerCase() === name.toLowerCase()) ? copyName(name) : name);
     reuseButtons.forEach(node => node.addEventListener("click", () => {
         const item = data.shortlist[node.dataset.shortlist];

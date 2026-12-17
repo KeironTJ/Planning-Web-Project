@@ -692,6 +692,9 @@ def test_research_runs_queue_respect_the_sealed_window_and_compare_against_live(
 
     page = client.get(f"/ai-tools/experiments/tuning?extract_id={extract.id}")
     assert b'data-sealed-start="2026-06-01" data-sealed-end="2026-11-29"' in page.data
+    assert b'name="included_methods_present" value="1"' in page.data
+    assert b'name="included_methods" value="gradient_boosting_live"' in page.data
+    assert b'locked baseline' in page.data and b'Same week last year' in page.data
     leaking = client.post(endpoint, data={**values, "evaluation_end": "2026-06-07"})
     assert leaking.status_code == 400 and b"Exploratory evaluation must end by" in leaking.data
     estimate = client.post(f"{endpoint}/estimate", data=values)
@@ -702,7 +705,9 @@ def test_research_runs_queue_respect_the_sealed_window_and_compare_against_live(
 
     assert client.post(endpoint, data=values).status_code == 302 and len(launched) == 1
     first = launched[0]
-    queued = client.post(endpoint, data={**values, "purpose": "confirm"}, follow_redirects=True)
+    queued = client.post(endpoint, data={
+        **values, "purpose": "confirm", "horizon": 12, "retrain_every": 1,
+    }, follow_redirects=True)
     assert b"is queued (position 1)" in queued.data and len(launched) == 1
     confirm = ForecastExperiment.query.filter(ForecastExperiment.id != first).one()
     assert confirm.active_key is None and confirm.status == "queued"
@@ -748,7 +753,8 @@ def test_research_runs_queue_respect_the_sealed_window_and_compare_against_live(
     assert f"extract_id={extract.id}&amp;run_id={confirm.id}".encode() in page.data
 
     response = client.post(f"/ai-tools/experiments/{newer.id}/tuning", data={
-        **values, "capture_identity": newer.capture_identity, "purpose": "confirm",
+        **values, "capture_identity": newer.capture_identity, "purpose": "confirm", "horizon": 12,
+        "retrain_every": 1,
     })
     assert response.status_code == 302 and len(launched) == 2
     repeated = db_session.get(ForecastExperiment, launched[-1])

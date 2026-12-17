@@ -144,18 +144,22 @@ def _flags(week: Week, promotion: bool) -> list[float]:
     return flags + [1.0 if week.promotion else 0.0] if promotion else flags
 
 
-def forecast_sarima(history, filled, targets, promotion: bool = False) -> list[float]:
+def fit_live_sarima(values: list[float], exog: list[list[float]]):
     from statsmodels.tsa.statespace.sarimax import SARIMAX
 
-    exog = [_flags(week, promotion) for week in history]
-    future = [_flags(week, promotion) for week in targets]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        fitted = SARIMAX(
-            filled, exog=exog, order=SARIMA_ORDER, seasonal_order=SARIMA_SEASONAL,
+        return SARIMAX(
+            values, exog=exog, order=SARIMA_ORDER, seasonal_order=SARIMA_SEASONAL,
             enforce_stationarity=False, enforce_invertibility=False,
         ).fit(disp=False)
-        values = fitted.forecast(steps=len(targets), exog=future)
+
+
+def forecast_sarima(history, filled, targets, promotion: bool = False) -> list[float]:
+    exog = [_flags(week, promotion) for week in history]
+    future = [_flags(week, promotion) for week in targets]
+    fitted = fit_live_sarima(filled, exog)
+    values = fitted.forecast(steps=len(targets), exog=future)
     return [0.0 if target.shutdown else float(value) for target, value in zip(targets, values)]
 
 

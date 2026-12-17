@@ -8,7 +8,9 @@ from decimal import Decimal
 import numpy as np
 
 from app.forecasting.evaluation_diagnostics import future_ranges
-from app.forecasting.tuning_config import RollingSettings, base_model, in_review_period
+from app.forecasting.tuning_config import (
+    COMBINED_PARTNER_MODELS, RollingSettings, base_model, combined_partner_candidates, in_review_period,
+)
 from app.forecasting.customer_forecasting import (
     CustomerSeries, GroupSeries, build_customer_series, build_group_series, build_scoped_weeks,
 )
@@ -128,7 +130,11 @@ def prepare_evaluation(
         raise ValueError("Evaluation must end within the extract's completed weeks, before capture.")
     if not event_types.issubset({"shutdown", "promotion"}):
         raise ValueError("Choose valid event types.")
-    bases = {base_model(model) for model in config.models}
+    included_models = [
+        model for model in config.models
+        if model not in ("sarimax", "gradient_boosting_live") or model in config.included_methods
+    ]
+    bases = {base_model(model) for model in included_models}
     if "gradient_boosting_events" in bases and not event_types:
         raise ValueError("Select at least one event type for business-event boosting.")
     if event_types and not {"gradient_boosting_events", "sarimax", "auto_arima"}.intersection(bases):
@@ -233,8 +239,14 @@ def prepare_evaluation(
     # Conservative upper bound: assumes no reuse of identical candidate/default fits.
     fits = sum(
         len(config.candidates(model)) * len(fold.tuning) + 2 * len(fold.evaluation)
-        for fold in folds for model in config.models
-    ) + len(config.models)
+        for fold in folds for model in included_models
+    ) + len(included_models)
+    if "combined" in config.included_methods:
+        fits += sum(
+            sum(len(combined_partner_candidates(model)) * len(fold.tuning) for model in COMBINED_PARTNER_MODELS)
+            + len(fold.evaluation)
+            for fold in folds
+        ) + 1
     for components in (customers, groups):
         if components is None:
             continue
@@ -413,6 +425,9 @@ def _compare_components(
     progress: Callable[[str, int, int], None] | None = None,
 ) -> dict:
     all_origins = [origin for fold in plan.folds for origin in fold.tuning + fold.evaluation]
+    included_baselines = tuple(
+        model for model in BASELINES if model == "seasonal_naive" or model in config.included_methods
+    )
     selections, component_rows, future, errors = [], [], {}, []
     starts = [plan.forecast_start + timedelta(weeks=i) for i in range(config.horizon)]
     for index, (stream, weeks) in enumerate(components.weeks.items(), start=1):
@@ -441,7 +456,7 @@ def _compare_components(
                 "tuning_last": (fold.tuning[-1].start + timedelta(weeks=config.horizon - 1)).isoformat(),
                 "candidates": candidates,
             })
-            for model in BASELINES:
+            for model in included_baselines:
                 predictions = _predictions(model, {}, evaluation, config.horizon)
                 component_rows.extend({**row, "stream": stream, "model": model} for row in predictions)
             try:
@@ -466,7 +481,7 @@ def _compare_components(
         component_rows = [row for row in component_rows if row["model"] != config.segmentation_model]
     scores = []
     for stream in components.weeks:
-        for model in (*BASELINES, config.segmentation_model):
+        for model in (*included_baselines, config.segmentation_model):
             sample = [row for row in component_rows if row["stream"] == stream and row["model"] == model]
             if model == config.segmentation_model and comparison_failed:
                 continue
@@ -507,14 +522,15 @@ def _select(candidates: list[dict], metric: str) -> dict:
 
 
 def _derived_methods(
-    fold: Fold, config: RollingSettings, tuned_tuning: dict, tuned_evaluation: dict, tuned_scores: dict,
-    selections: list, rows: list, errors: list,
+    fold: Fold, config: RollingSettings, selections: list, rows: list, errors: list,
 ) -> dict:
     """Growth-adjusted last year and its combination with a learned model, chosen on earlier blocks only."""
     tuning_window = {
         "tuning_first": fold.tuning[0].start.isoformat(),
         "tuning_last": (fold.tuning[-1].start + timedelta(weeks=config.horizon - 1)).isoformat(),
     }
+    if not {"seasonal_growth", "combined"}.intersection(config.included_methods):
+        return {"growth_weeks": None, "partner": None, "weight": None}
     growth_candidates, growth_tuning = [], {}
     for window in GROWTH_WINDOWS:
         params = {"growth_weeks": window}
@@ -524,30 +540,63 @@ def _derived_methods(
     selections.append({"year": fold.year, "model": "seasonal_growth", "selected": growth,
                        **tuning_window, "candidates": growth_candidates})
     growth_evaluation = _predictions("seasonal_growth", growth, fold.evaluation, config.horizon)
-    rows.extend({**row, "model": "seasonal_growth", "variant": "Tuned"} for row in growth_evaluation)
-    result = {"growth_weeks": growth["growth_weeks"], "partner": None, "weight": None}
-    partners = [model for model in tuned_scores if model in tuned_evaluation]
-    if not partners:
-        errors.append({"year": fold.year, "model": "combined", "variant": "Tuned",
-                       "error": "No tuned learned model completed to combine with."})
+    if "seasonal_growth" in config.included_methods:
+        rows.extend({**row, "model": "seasonal_growth", "variant": "Tuned"} for row in growth_evaluation)
+    result = {"growth_weeks": growth["growth_weeks"], "partner": None, "partner_settings": None, "weight": None}
+    if "combined" not in config.included_methods:
         return result
-    # The partner is the learned model with the best earlier tuning score, never the best evaluation score.
-    partner = min(partners, key=lambda model: tuned_scores[model])
+    partner_candidates = []
+    partner_tuning = {}
+    for model in COMBINED_PARTNER_MODELS:
+        for params in combined_partner_candidates(model):
+            try:
+                predictions = _predictions(model, params, fold.tuning, config.horizon)
+                score = _metrics(predictions)
+                if score[config.metric] is None:
+                    raise ValueError(f"{config.metric.upper()} is undefined for the tuning actuals.")
+                partner_candidates.append({"model": model, "settings": params, **score})
+                partner_tuning[(model, str(params))] = predictions
+            except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
+                partner_candidates.append({"model": model, "settings": params, "error": str(exc)})
+    eligible_partners = [candidate for candidate in partner_candidates if "error" not in candidate]
+    if not eligible_partners:
+        errors.append({
+            "year": fold.year, "model": "combined", "variant": "Tuned",
+            "error": "No candidate in the fixed Combined partner pool completed.",
+        })
+        return result
+    selected_partner = min(eligible_partners, key=lambda candidate: Decimal(candidate[config.metric]))
+    partner = selected_partner["model"]
+    partner_settings = selected_partner["settings"]
+    selected_partner_tuning = partner_tuning[(partner, str(partner_settings))]
+    try:
+        partner_evaluation = _predictions(partner, partner_settings, fold.evaluation, config.horizon)
+    except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
+        errors.append({"year": fold.year, "model": "combined", "variant": "Tuned", "error": str(exc)})
+        return result
+    selections.append({
+        "year": fold.year, "model": "combined_partner",
+        "selected": {"model": partner, "settings": partner_settings},
+        **tuning_window, "candidates": partner_candidates,
+    })
     weight_candidates = []
     for weight in COMBINATION_WEIGHTS:
-        score = _metrics(_combine(growth_tuning[growth["growth_weeks"]], tuned_tuning[partner], weight))
+        score = _metrics(_combine(growth_tuning[growth["growth_weeks"]], selected_partner_tuning, weight))
         weight_candidates.append({"settings": {"growth_weight": weight}, **score})
     weight = _select(weight_candidates, config.metric)["settings"]["growth_weight"]
     selections.append({
         "year": fold.year, "model": "combined",
-        "selected": {"growth_weight": weight, "partner": partner, "growth_weeks": growth["growth_weeks"]},
+        "selected": {
+            "growth_weight": weight, "partner": partner,
+            "partner_settings": partner_settings, "growth_weeks": growth["growth_weeks"],
+        },
         **tuning_window, "candidates": weight_candidates,
     })
     rows.extend(
         {**row, "model": "combined", "variant": "Tuned"}
-        for row in _combine(growth_evaluation, tuned_evaluation[partner], weight)
+        for row in _combine(growth_evaluation, partner_evaluation, weight)
     )
-    return {**result, "partner": partner, "weight": weight}
+    return {**result, "partner": partner, "partner_settings": partner_settings, "weight": weight}
 
 
 def _stream_origins(
@@ -684,11 +733,14 @@ def run_evaluation(
     for completed, fold in enumerate(plan.folds):
         tuned_tuning, tuned_evaluation, tuned_scores = {}, {}, {}
         for model in config.models:
+            if model in ("sarimax", "gradient_boosting_live") and model not in config.included_methods:
+                continue
             if progress is not None:
                 progress(f"FY {fold.year}: tuning and evaluating {config.label(model)}", completed, len(plan.folds))
             candidates = []
             candidate_predictions = {}
-            for params in config.candidates(model):
+            settings_grid = config.candidates(model)
+            for params in settings_grid:
                 try:
                     predictions = _predictions(model, params, fold.tuning, config.horizon)
                     score = _metrics(predictions)
@@ -711,7 +763,7 @@ def run_evaluation(
                 "tuning_last": (fold.tuning[-1].start + timedelta(weeks=config.horizon - 1)).isoformat(),
                 "candidates": candidates,
             })
-            variants = (("Default", config.candidates(model)[0]), ("Tuned", winner["settings"]))
+            variants = (("Default", settings_grid[0]), ("Tuned", winner["settings"]))
             prediction_cache = {}
             for variant, params in variants:
                 try:
@@ -725,14 +777,20 @@ def run_evaluation(
                     errors.append({"year": fold.year, "model": model, "variant": variant, "error": str(exc)})
         if progress is not None:
             progress(f"FY {fold.year}: comparing baselines and combined forecasts", completed, len(plan.folds))
-        for model in BASELINES:
-            rows.extend(
-                {**row, "model": model, "variant": "Baseline"}
-                for row in _predictions(model, {}, fold.evaluation, config.horizon)
-            )
-        derived = _derived_methods(fold, config, tuned_tuning, tuned_evaluation, tuned_scores, selections, rows, errors)
+        for model in ("previous_week", "four_week_mean"):
+            if model in config.included_methods:
+                rows.extend(
+                    {**row, "model": model, "variant": "Baseline"}
+                    for row in _predictions(model, {}, fold.evaluation, config.horizon)
+                )
+        rows.extend(
+            {**row, "model": "seasonal_naive", "variant": "Baseline"}
+            for row in _predictions("seasonal_naive", {}, fold.evaluation, config.horizon)
+        )
+        derived = _derived_methods(fold, config, selections, rows, errors)
         if plan.split:
-            partner = derived["partner"]
+            partners = [model for model in tuned_scores if model in tuned_evaluation]
+            partner = min(partners, key=lambda model: tuned_scores[model]) if partners else None
             split_choice = _split_method(
                 plan, fold, config, events, event_types, partner, latest.get(partner) if partner else None,
                 selections, rows, errors,
@@ -747,7 +805,7 @@ def run_evaluation(
         aggregate = component_result.pop("aggregate")
         reference = {
             (row["origin"], row["target"], row["lead"]): Decimal(row["actual"])
-            for row in rows if row["model"] == "previous_week"
+            for row in rows if row["model"] == "seasonal_naive"
         }
         for row in aggregate:
             key = (row["origin"], row["target"], row["lead"])
@@ -760,7 +818,9 @@ def run_evaluation(
         if summed is not None:
             forecasts[aggregate_model] = summed
         component_result["baseline_reconciliation"] = []
-        for model in BASELINES:
+        for model in (
+            key for key in BASELINES if key == "seasonal_naive" or key in config.included_methods
+        ):
             summed_rows = _sum_customer_predictions(
                 [row for row in component_result["predictions"] if row["model"] == model],
                 len(components.weeks),
@@ -840,15 +900,28 @@ def run_evaluation(
     by_start = {week.start: week for week in weeks}
     earliest = _earliest(config, plan.forecast_start)
     last_year = [_last_year(by_start, start, earliest) for start in starts]
-    factor = _growth_factors(by_start, plan.forecast_start, earliest)[derived["growth_weeks"]]
     forecasts["seasonal_naive"] = last_year
-    forecasts["seasonal_growth"] = [None if value is None else value * factor for value in last_year]
-    if derived["partner"] in forecasts and derived["partner"] in latest:
-        weight = derived["weight"]
-        forecasts["combined"] = [
-            None if growth is None else weight * growth + (1 - weight) * float(learned)
-            for growth, learned in zip(forecasts["seasonal_growth"], forecasts[derived["partner"]])
-        ]
+    factor = None
+    if derived["growth_weeks"] is not None:
+        factor = _growth_factors(by_start, plan.forecast_start, earliest)[derived["growth_weeks"]]
+    if "seasonal_growth" in config.included_methods or "combined" in config.included_methods:
+        forecasts["seasonal_growth"] = [None if value is None else value * factor for value in last_year]
+    if "combined" in config.included_methods and derived["partner"] and derived["partner_settings"]:
+        data = _data(weeks, plan.forecast_start, config, events, event_types)
+        if data is None:
+            errors.append({"model": "combined", "variant": "Future forecast",
+                           "error": "The fixed combined partner has insufficient prior history."})
+        else:
+            try:
+                partner_values = _recursive(derived["partner"], derived["partner_settings"], data, starts)
+            except (ValueError, RuntimeError, np.linalg.LinAlgError) as exc:
+                errors.append({"model": "combined", "variant": "Future forecast", "error": str(exc)})
+            else:
+                weight = derived["weight"]
+                forecasts["combined"] = [
+                    None if growth is None else weight * growth + (1 - weight) * float(learned)
+                    for growth, learned in zip(forecasts["seasonal_growth"], partner_values)
+                ]
     if config.planned_growth is not None:
         forecasts["planned_growth"] = [
             None if value is None else value * (1 + config.planned_growth / 100) for value in last_year

@@ -19,17 +19,21 @@
 
 <fieldset class="border rounded p-3 mb-3" id="model-builder-fieldset">
   <legend class="fs-6 float-none w-auto px-1 mb-0">2. Models</legend>
-  <h3 class="h6 mt-2">Core methods <span class="badge text-bg-secondary fw-normal">always included, locked</span></h3>
-  <p class="small text-muted mb-2">The fixed reference every run is judged against: simple benchmarks, the methods the live Weekly forecast issues with their live settings, and methods derived from them. They cannot be edited, so results stay comparable between runs.</p>
+  <h3 class="h6 mt-2">Reference methods</h3>
+  <p class="small text-muted mb-2">Same week last year is always included as the locked live baseline. Tick the references you want to compare; the experiment scores them on the same forecast weeks as your configurations.</p>
+  <input type="hidden" name="included_methods_present" value="1">
   <div class="table-responsive"><table class="table table-sm align-middle mb-3" id="core-models">
-    <thead><tr><th>Method</th><th>Role</th><th>Settings</th></tr></thead>
+    <thead><tr><th>Include</th><th>Method</th><th>Role</th><th>Settings</th></tr></thead>
     <tbody>
-      <tr><td>Previous week</td><td>Benchmark</td><td class="small text-muted">Last complete week repeated</td></tr>
-      <tr><td>Four-week average</td><td>Benchmark</td><td class="small text-muted">Mean of the last four weeks</td></tr>
-      <tr><td>{{ live_labels.seasonal_naive }}</td><td><span class="badge text-bg-primary">live method</span></td><td class="small text-muted">Same financial week last year; skill is measured against it</td></tr>
-      {% for key in core_models %}<tr><td>{{ live_labels[key] }} (live specification)</td><td><span class="badge text-bg-primary">live method</span></td><td class="small text-muted" data-live-settings="{{ key }}"></td></tr>{% endfor %}
-      <tr><td>{{ derived_methods.seasonal_growth }}</td><td>Derived</td><td class="small text-muted">Growth window (13, 26 or 52 weeks) chosen on earlier weeks</td></tr>
-      <tr><td>{{ derived_methods.combined }}</td><td>Derived</td><td class="small text-muted">Blends growth-adjusted last year with the learned model that scored best on earlier weeks</td></tr>
+      <tr><td><input class="form-check-input" type="checkbox" checked disabled aria-label="Always include"></td><td>{{ live_labels.seasonal_naive }}</td><td><span class="badge text-bg-primary">locked baseline</span></td><td class="small text-muted">Same financial week last year; skill is measured against it</td></tr>
+      {% for key, label in optional_methods.items() %}
+      <tr>
+        <td><input class="form-check-input" type="checkbox" name="included_methods" value="{{ key }}" id="include_{{ key }}"{% if key in controls.included_methods %} checked{% endif %}></td>
+        <td><label class="form-check-label" for="include_{{ key }}">{{ label }}{% if key in core_models %} (live specification){% endif %}</label></td>
+        <td>{% if key in core_models %}<span class="badge text-bg-primary">live method</span>{% elif key in ('previous_week', 'four_week_mean') %}Benchmark{% else %}Derived{% endif %}</td>
+        <td class="small text-muted"{% if key in core_models %} data-live-settings="{{ key }}"{% endif %}>{% if key == 'previous_week' %}Last complete week repeated{% elif key == 'four_week_mean' %}Mean of the last four weeks{% elif key == 'seasonal_growth' %}Growth window (13, 26 or 52 weeks) chosen on earlier weeks{% elif key == 'combined' %}Blends growth-adjusted last year with the best model from a fixed comparison pool{% endif %}</td>
+      </tr>
+      {% endfor %}
     </tbody>
   </table></div>
 

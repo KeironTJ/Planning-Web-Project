@@ -12,6 +12,7 @@ from sklearn.linear_model import LinearRegression
 from statsmodels.tsa.arima.model import ARIMA
 from statsmodels.tsa.statespace.sarimax import SARIMAX
 
+from app.forecasting.tuning_config import LIVE_SPECIFICATIONS
 from app.forecasting.weekly_intake import IntakeWeek, financial_year, financial_year_start, score_forecasts
 from scripts.weekly_model_comparison import BOOSTING_SETTINGS, LOOKBACK, MIN_TRAINING_ROWS
 
@@ -64,6 +65,7 @@ class TrainingData:
     event_types: frozenset[str] = frozenset()
     event_rows: list[list[float]] | None = None
     series_starts: list[date] | None = None
+    raw_series: list[float] | None = None
 
 
 def _usable(week: IntakeWeek) -> bool:
@@ -106,11 +108,15 @@ def _training_data(
         value(by_start[start]) / scale if start in by_start and _usable(by_start[start]) else float("nan")
         for start in series_starts
     ]
+    raw_series = [
+        value(by_start[start]) if start in by_start and _usable(by_start[start]) else float("nan")
+        for start in series_starts
+    ]
     return TrainingData(
         features, targets, target_weeks, target_starts, series, scale,
         [value(by_start[start]) for start in starts], events, event_types,
         [_event_features(start, events, event_types) for start in target_starts] if event_types else None,
-        series_starts,
+        series_starts, raw_series,
     )
 
 
@@ -206,6 +212,16 @@ def _interpolated(data: TrainingData) -> tuple[np.ndarray, np.ndarray]:
     return raw * data.scale, np.interp(np.arange(len(raw)), known, raw[known]) * data.scale
 
 
+def _live_interpolated(data: TrainingData) -> np.ndarray:
+    raw = np.asarray(data.raw_series if data.raw_series is not None else data.series, dtype=float)
+    if data.raw_series is None:
+        raw *= data.scale
+    known = np.flatnonzero(np.isfinite(raw))
+    if not len(known):
+        raise ValueError("At least one usable historical week is needed.")
+    return np.interp(np.arange(len(raw)), known, raw[known])
+
+
 def _live_features(start: date, filled: dict[date, float], data: TrainingData) -> list[float] | None:
     """The live boosting inputs: financial week number, same week last year and company shutdown."""
     last_year = filled.get(_same_week_last_year(start))
@@ -216,7 +232,7 @@ def _live_features(start: date, filled: dict[date, float], data: TrainingData) -
 
 
 def _live_lookup(data: TrainingData) -> dict[date, float]:
-    _, filled = _interpolated(data)
+    filled = _live_interpolated(data)
     return dict(zip(data.series_starts, filled.tolist()))
 
 
@@ -245,6 +261,11 @@ class AutoArimaFit:
     @property
     def order(self) -> tuple[int, int, int]:
         return tuple(self.model.order)
+
+
+@dataclass(frozen=True)
+class LiveSarimaFit:
+    model: object
 
 
 def _auto_arima_rows(starts: list[date], data: TrainingData, terms: int) -> np.ndarray:
@@ -310,15 +331,24 @@ def _fit(model: str, params: dict, data: TrainingData):
     if model == "sarimax":
         if data.series_starts is None or len(data.series_starts) != len(data.series):
             raise ValueError("SARIMAX calendar features do not match the weekly series.")
+        if params == LIVE_SPECIFICATIONS["sarimax"]:
+            from app.forecasting.model_comparison import fit_live_sarima
+
+            filled = _live_interpolated(data)
+            exog = [
+                _sarimax_event_features(start, data.events, frozenset())
+                for start in data.series_starts
+            ]
+            return LiveSarimaFit(fit_live_sarima(filled.tolist(), exog))
+        exog = [
+            _sarimax_event_features(start, data.events, data.event_types)
+            for start in data.series_starts
+        ]
         values = np.asarray(data.series, dtype=float)
         known = np.flatnonzero(np.isfinite(values))
         if not len(known):
             raise ValueError("SARIMAX needs at least one usable historical week.")
         values = np.interp(np.arange(len(values)), known, values[known])
-        exog = [
-            _sarimax_event_features(start, data.events, data.event_types)
-            for start in data.series_starts
-        ]
         fitted = SARIMAX(
             values, exog=exog, **params, enforce_stationarity=False, enforce_invertibility=False,
         ).fit(disp=False, maxiter=500)
@@ -353,11 +383,12 @@ def _predict(model: str, fitted, data: TrainingData, start: date) -> float:
             raise ValueError(f"{start}: no same financial week last year for live-specification boosting.")
         prediction = 0.0 if features[2] else float(fitted.predict([features])[0])
     elif model == "sarimax":
-        exog = [_sarimax_event_features(start, data.events, data.event_types)]
-        prediction = (
-            0.0 if exog[0][0]
-            else float(fitted.forecast(steps=1, exog=exog)[0]) * data.scale
-        )
+        live_fit = isinstance(fitted, LiveSarimaFit)
+        event_types = frozenset() if live_fit else data.event_types
+        exog = [_sarimax_event_features(start, data.events, event_types)]
+        scale = 1 if live_fit else data.scale
+        fitted_model = fitted.model if isinstance(fitted, LiveSarimaFit) else fitted
+        prediction = 0.0 if exog[0][0] else float(fitted_model.forecast(steps=1, exog=exog)[0]) * scale
     elif model == "arima":
         prediction = float(fitted.forecast(steps=1)[0]) * data.scale
     else:
@@ -408,13 +439,17 @@ def _forecast_fitted(model: str, fitted, data: TrainingData, starts: list[date])
     if model == "auto_arima":
         predictions = _auto_arima_forecast(fitted, data, starts)
     elif model == "sarimax":
+        live_fit = isinstance(fitted, LiveSarimaFit)
+        event_types = frozenset() if live_fit else data.event_types
         exog = [
-            _sarimax_event_features(start, data.events, data.event_types)
+            _sarimax_event_features(start, data.events, event_types)
             for start in starts
         ]
+        scale = 1 if live_fit else data.scale
+        fitted_model = fitted.model if isinstance(fitted, LiveSarimaFit) else fitted
         predictions = [
-            0.0 if feature[0] else float(value) * data.scale
-            for value, feature in zip(fitted.forecast(steps=len(starts), exog=exog), exog, strict=True)
+            0.0 if feature[0] else float(value) * scale
+            for value, feature in zip(fitted_model.forecast(steps=len(starts), exog=exog), exog, strict=True)
         ]
     elif model == "arima":
         predictions = [float(value) * data.scale for value in fitted.forecast(steps=len(starts))]
@@ -425,7 +460,7 @@ def _forecast_fitted(model: str, fitted, data: TrainingData, starts: list[date])
             current = TrainingData(
                 data.features, data.targets, data.target_weeks, data.target_starts,
                 data.series, data.scale, last_four, data.events, data.event_types, data.event_rows,
-                data.series_starts,
+                data.series_starts, data.raw_series,
             )
             predicted = _predict(model, fitted, current, start)
             predictions.append(predicted)

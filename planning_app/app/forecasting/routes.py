@@ -82,8 +82,9 @@ from .model_comparison import (
 )
 from .evaluation_diagnostics import paired_block_wape_interval
 from .tuning_config import (
-    AGGREGATION_LEVELS, CORE_MODELS, DEFAULT_MODEL_LABELS, DEFAULT_MODEL_SEARCH, DEFAULT_MODELS, DEFAULT_SEARCH,
-    DERIVED_METHODS, LIVE_LABELS, LIVE_SPECIFICATIONS, MODEL_NAMES, PRIMARY_MODELS, PURPOSES, SEGMENTATION_MODELS,
+    AGGREGATION_LEVELS, CORE_MODELS, DEFAULT_INCLUDED_METHODS, DEFAULT_MODEL_LABELS, DEFAULT_MODEL_SEARCH,
+    DEFAULT_MODELS, DEFAULT_SEARCH, DERIVED_METHODS, LIVE_LABELS, LIVE_SPECIFICATIONS, MODEL_NAMES,
+    OPTIONAL_METHODS, PRIMARY_MODELS, PURPOSES, SEGMENTATION_MODELS,
     TARGET_SCOPES, method_labels, sealed_window,
 )
 from .services import (
@@ -957,10 +958,11 @@ def _tuning_page(form_values=None, extract_id=None):
         "purpose": "explore",
         "training_start": "2021-01-04", "tuning_start": "2023-01-02",
         "evaluation_start": "2024-01-01", "evaluation_end": (sealed_start - timedelta(days=1)).isoformat(),
-        "window": "expanding", "window_weeks": "104", "horizon": "12", "retrain_every": "4",
+        "window": "expanding", "window_weeks": "104", "horizon": "12", "retrain_every": "1",
         "tuning_retrain_every": "13",
         "metric": "wape", "fit_budget": "3000",
         "models": list(DEFAULT_MODELS), "event_types": [],
+        "included_methods": list(DEFAULT_INCLUDED_METHODS),
         "segmentation_model": "",
         "aggregation_levels": [], "customer_limit": "10", "planned_growth": "", "shutdown_zero": True,
         "search": json.dumps(DEFAULT_MODEL_SEARCH, indent=2),
@@ -975,8 +977,10 @@ def _tuning_page(form_values=None, extract_id=None):
         saved = source.result["settings"]
         defaults.update({key: str(value) for key, value in saved.items()
                          if key not in ("models", "search", "scope_keys", "review_periods", "aggregation_levels",
+                                        "included_methods",
                                         "split_customers", "model_labels")})
         defaults["models"] = list(saved.get("models", []))
+        defaults["included_methods"] = list(saved.get("included_methods", DEFAULT_INCLUDED_METHODS))
         defaults["search"] = json.dumps(saved.get("search", DEFAULT_SEARCH), indent=2)
         defaults["model_labels"] = json.dumps(saved.get("model_labels", {}))
         defaults["scope_keys"] = list(saved.get("scope_keys", []))
@@ -999,6 +1003,10 @@ def _tuning_page(form_values=None, extract_id=None):
     if form_values is not None:
         defaults.update(form_values.to_dict())
         defaults["models"] = form_values.getlist("models")
+        defaults["included_methods"] = (
+            form_values.getlist("included_methods")
+            if "included_methods_present" in form_values else list(DEFAULT_INCLUDED_METHODS)
+        )
         defaults["event_types"] = form_values.getlist("event_types")
         defaults["shutdown_zero"] = "shutdown_zero" in form_values
         defaults["split_customers"] = form_values.getlist("split_customers")
@@ -1035,7 +1043,7 @@ def _tuning_page(form_values=None, extract_id=None):
     return render_template(
         "forecasting/tuning.html", title="Tune models", extract=extract, runs=runs, run=run,
         controls=defaults, configurable_models=MODEL_NAMES, default_search=DEFAULT_SEARCH,
-        method_labels=method_labels, core_models=CORE_MODELS,
+        method_labels=method_labels, core_models=CORE_MODELS, optional_methods=OPTIONAL_METHODS,
         shortlist=research_shortlist() if can_run and current_user.has_permission("manage_planning") else [],
         live_research=live_research,
         shortlist_options=shortlist_options,
@@ -1341,6 +1349,8 @@ def _rolling_form_settings(form) -> dict:
         raise ValidationError("Choose a supported tuning configuration.")
     settings = form.to_dict()
     settings["models"] = form.getlist("models")
+    if "included_methods_present" in form:
+        settings["included_methods"] = form.getlist("included_methods")
     if "aggregation_levels" in form or form.get("aggregation_controls"):
         settings["aggregation_levels"] = form.getlist("aggregation_levels")
     if form.get("aggregation_controls") and not settings["aggregation_levels"]:

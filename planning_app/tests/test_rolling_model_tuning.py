@@ -156,7 +156,7 @@ def test_sarimax_uses_saved_event_features_and_sets_known_shutdown_forecasts_to_
             return FakeFit()
 
     monkeypatch.setattr(weekly_model_tuning, "SARIMAX", FakeSARIMAX)
-    settings = {"order": [1, 0, 1], "seasonal_order": [1, 1, 0, 52], "trend": "n"}
+    settings = {"order": [1, 0, 1], "seasonal_order": [1, 1, 0, 52], "trend": "c"}
     prediction = rolling._recursive(
         "sarimax", settings, data, [date(2025, 12, 29), date(2026, 1, 5)],
     )
@@ -722,6 +722,40 @@ def test_run_summary_adds_planning_scorecard_from_saved_predictions():
         assert row["block_wape"] is not None and row["range_scored"] > 0
         assert 0 <= row["range_hit"] <= 100
 
+
+def test_optional_reference_methods_can_be_disabled_but_seasonal_baseline_remains():
+    config = configuration(included_methods=[])
+    result = rolling.run_evaluation(history(), date(2026, 12, 1), config)
+    methods = {(row["model"], row["variant"]) for row in result["predictions"]}
+    assert ("seasonal_naive", "Baseline") in methods
+    assert not methods.intersection({
+        ("previous_week", "Baseline"), ("four_week_mean", "Baseline"),
+        ("seasonal_growth", "Tuned"), ("combined", "Tuned"),
+    })
+
+
+def test_combined_uses_a_fixed_partner_not_the_experiment_shortlist():
+    from app.forecasting.tuning_config import COMBINED_PARTNER_MODELS, combined_partner_candidates
+
+    config = configuration(
+        models=["gradient_boosting#1"], included_methods=["combined"],
+        search={
+            **deepcopy(DEFAULT_SEARCH),
+            "gradient_boosting#1": {
+                "n_estimators": [5], "learning_rate": [0.2], "max_depth": [1], "min_samples_leaf": [2],
+            },
+        },
+        evaluation_start="2025-01-06", retrain_every=13,
+    )
+    result = rolling.run_evaluation(history(), date(2026, 12, 1), config)
+    selected = [item["selected"] for item in result["selections"] if item["model"] == "combined"]
+    assert selected and all(
+        item["partner"] in COMBINED_PARTNER_MODELS
+        and item["partner_settings"] in combined_partner_candidates(item["partner"])
+        for item in selected
+    )
+
+
 def test_saved_configurations_of_one_model_type_are_scored_as_separate_named_methods():
     from app.forecasting.tuning_config import method_labels
 
@@ -760,12 +794,94 @@ def test_core_lock_unnamed_instances_and_label_rules():
         "sarimax": "SARIMA (live specification)", "sarimax#1": "SARIMAX (rolling order search) #1",
     }
     assert "model_labels" not in config.as_dict()
+    live_only = configuration(
+        models=["sarimax", "gradient_boosting_live"],
+        search={**deepcopy(DEFAULT_SEARCH), "sarimax": "live", "gradient_boosting_live": "live"},
+        included_methods=["sarimax"],
+    )
+    live = live_variants(live_only.as_dict(), ())
+    assert ("sarimax", "Default") in live
+    assert ("gradient_boosting_live", "Default") not in live
     with pytest.raises(ValueError, match="only the live"):
         configuration(models=["regression"], search={**deepcopy(DEFAULT_SEARCH), "regression": "live"})
     with pytest.raises(ValueError, match="used twice"):
         configuration(models=["sarimax#1", "sarimax#2"], model_labels={"sarimax#1": "Mine", "sarimax#2": "mine"})
     with pytest.raises(ValueError, match="in the experiment"):
         configuration(models=["regression"], model_labels={"sarimax#1": "Missing"})
+
+
+def test_sealed_confirmation_requires_the_live_retraining_design():
+    with pytest.raises(ValueError, match="12-week horizon and weekly refits"):
+        configuration(purpose="confirm")
+    confirmed = configuration(purpose="confirm", horizon=12, retrain_every=1)
+    assert confirmed.window == "expanding"
+
+
+def test_live_boosting_replica_matches_issued_forecaster_on_identical_history():
+    from app.forecasting.model_comparison import Week, _filled, forecast_boosting
+    from app.forecasting.tuning_config import LIVE_SPECIFICATIONS
+    from scripts import weekly_model_tuning
+
+    weeks = history()
+    events = ({"event_type": "shutdown", "scope": "all", "start": "2024-12-23", "end": "2025-01-05"},)
+    origin = weeks[-1].start + timedelta(weeks=1)
+    data = weekly_model_tuning._training_data(weeks, origin, events)
+    assert data is not None
+    starts = [origin + timedelta(weeks=index) for index in range(12)]
+    issued_history = [
+        Week(week.start, float(week.net_gbp), any(
+            item["start"] <= week.start.isoformat() <= item["end"] for item in events
+        ))
+        for week in weeks
+    ]
+    targets = [
+        Week(start, None, any(item["start"] <= start.isoformat() <= item["end"] for item in events))
+        for start in starts
+    ]
+
+    issued = forecast_boosting(issued_history, _filled(issued_history), targets)
+    experimental = weekly_model_tuning._recursive(
+        "gradient_boosting_live", LIVE_SPECIFICATIONS["gradient_boosting_live"], data, starts,
+    )
+
+    assert experimental == pytest.approx(issued)
+
+
+def test_live_sarima_replica_matches_issued_forecaster_on_identical_history():
+    from app.forecasting.model_comparison import Week, _filled, forecast_sarima
+    from app.forecasting.tuning_config import LIVE_SPECIFICATIONS
+    from scripts import weekly_model_tuning
+
+    weeks = history()
+    events = (
+        {"event_type": "shutdown", "scope": "all", "start": "2024-12-23", "end": "2025-01-05"},
+        {"event_type": "promotion", "scope": "all", "start": "2025-02-03", "end": "2025-02-09"},
+    )
+    origin = weeks[-1].start + timedelta(weeks=1)
+    data = weekly_model_tuning._training_data(weeks, origin, events)
+    assert data is not None
+    starts = [origin + timedelta(weeks=index) for index in range(4)]
+    issued_history = [
+        Week(week.start, float(week.net_gbp), any(
+            item["event_type"] == "shutdown"
+            and item["start"] <= week.start.isoformat() <= item["end"] for item in events
+        ))
+        for week in weeks
+    ]
+    targets = [
+        Week(start, None, any(
+            item["event_type"] == "shutdown"
+            and item["start"] <= start.isoformat() <= item["end"] for item in events
+        ))
+        for start in starts
+    ]
+
+    issued = forecast_sarima(issued_history, _filled(issued_history), targets)
+    experimental = weekly_model_tuning._recursive(
+        "sarimax", LIVE_SPECIFICATIONS["sarimax"], data, starts,
+    )
+
+    assert experimental == pytest.approx(issued)
 
 
 def test_auto_arima_validates_limits_and_records_the_orders_it_chose():

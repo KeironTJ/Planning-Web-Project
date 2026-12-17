@@ -17,6 +17,7 @@ from app.core.exceptions import ValidationError
 from app.extensions import db
 
 from .models import ForecastDataExtract, ForecastExperiment, ForecastIssuedPrediction
+from .tuning_config import DEFAULT_INCLUDED_METHODS
 
 COHORT_NAME = "P1-GBP-weekly-v1"
 COHORT_METHODS = {"combined": "Combined", "seasonal_naive": "same-week-last-year"}
@@ -40,6 +41,7 @@ FROZEN_SETTINGS = {
         "regression", "gradient_boosting_lag1", "gradient_boosting_lag1_seasonal",
         "gradient_boosting_lag1_year_start",
     ],
+    "included_methods": list(DEFAULT_INCLUDED_METHODS),
     "search": {
         "regression": {"fit_intercept": [True, False]},
         "arima": {"order": [[1, 1, 0], [0, 1, 1]], "trend": ["n"]},
@@ -72,6 +74,7 @@ def _canonical(settings: dict) -> str:
     # Runs saved before the separate parameter-selection cadence used the evaluation cadence;
     # the research purpose label does not change the forecast.
     settings = {"tuning_retrain_every": settings.get("retrain_every"), **settings}
+    settings.setdefault("included_methods", list(DEFAULT_INCLUDED_METHODS))
     return json.dumps(
         {key: value for key, value in settings.items() if key not in VARIABLE_SETTINGS and key != "purpose"},
         sort_keys=True,

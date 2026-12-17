@@ -76,8 +76,22 @@ DEFAULT_SEARCH = {
         "max_p": [2], "max_d": [1], "max_q": [2], "fourier_terms": [2], "information_criterion": ["aic"],
     },
 }
-# The research form's starting point: live methods locked as the core, plus saved configurations to challenge them.
+# The research form starts with live methods selected plus saved configurations to challenge them.
 CORE_MODELS = ("sarimax", "gradient_boosting_live")
+OPTIONAL_METHODS = {
+    "previous_week": "Previous week",
+    "four_week_mean": "Four-week average",
+    "sarimax": "Live SARIMA",
+    "gradient_boosting_live": "Live gradient boosting",
+    "seasonal_growth": "Last year + recent growth",
+    "combined": "Combined",
+}
+DEFAULT_INCLUDED_METHODS = tuple(OPTIONAL_METHODS)
+# Combined selects from this fixed set, independent of the configurations being compared.
+COMBINED_PARTNER_MODELS = (
+    "regression", "gradient_boosting_lag1", "gradient_boosting_lag1_seasonal",
+    "gradient_boosting_lag1_year_start",
+)
 DEFAULT_MODELS = (
     *CORE_MODELS, "sarimax#1", "regression#1", "gradient_boosting_lag1#1",
     "gradient_boosting_lag1_seasonal#1", "gradient_boosting_lag1_year_start#1",
@@ -137,6 +151,7 @@ class RollingSettings:
     split_customers: tuple[str, ...] = ()
     purpose: str = "explore"
     model_labels: dict = field(default_factory=dict)
+    included_methods: tuple[str, ...] = DEFAULT_INCLUDED_METHODS
     @classmethod
     def parse(cls, values) -> "RollingSettings":
         def integer(key: str, minimum: int, maximum: int, default="") -> int:
@@ -165,6 +180,14 @@ class RollingSettings:
         if not isinstance(models, (list, tuple)) or not models or any(not valid_model_key(key) for key in models):
             raise ValueError("Select at least one supported model.")
         models = tuple(dict.fromkeys(models))
+        included_methods = values.get("included_methods", DEFAULT_INCLUDED_METHODS)
+        if isinstance(included_methods, str):
+            included_methods = [included_methods]
+        if not isinstance(included_methods, (list, tuple)) or any(
+            not isinstance(method, str) or method not in OPTIONAL_METHODS for method in included_methods
+        ):
+            raise ValueError("Choose valid optional reference methods.")
+        included_methods = tuple(dict.fromkeys(included_methods))
         bases = {base_model(key) for key in models}
         if "gradient_boosting_events" in bases and "gradient_boosting_seasonal" not in bases:
             raise ValueError("Include seasonal boosting as the event-free comparator for business events.")
@@ -244,7 +267,15 @@ class RollingSettings:
             split_customers,
             purpose,
             model_labels,
+            included_methods,
         )
+        if purpose == "confirm" and (
+            config.window != "expanding" or config.horizon != 12 or config.retrain_every != 1
+        ):
+            raise ValueError(
+                "Sealed confirmation must match the live forecast design: expanding window, "
+                "12-week horizon and weekly refits."
+            )
         if config.tuning_retrain_every < config.retrain_every:
             raise ValueError("Parameter-selection cadence cannot be shorter than the evaluation origin cadence.")
         for model in models:
@@ -323,6 +354,7 @@ class RollingSettings:
         values["review_periods"] = [dict(period) for period in self.review_periods]
         values["aggregation_levels"] = list(self.aggregation_levels)
         values["split_customers"] = list(self.split_customers)
+        values["included_methods"] = list(self.included_methods)
         values["model_labels"] = dict(self.model_labels)
         if not values["model_labels"]:
             # Keeps settings saved before named configurations (and the frozen cohort) byte-identical.
@@ -385,6 +417,21 @@ def model_family(model: str) -> str:
     return "boosting" if model.startswith("gradient_boosting") else model
 
 
+def combined_partner_candidates(model: str) -> list[dict]:
+    if model not in COMBINED_PARTNER_MODELS:
+        raise ValueError(f"{model}: not a supported Combined partner.")
+    family = model_family(model)
+    grid = DEFAULT_SEARCH[family]
+    candidates = [
+        dict(zip(grid, combination))
+        for combination in product(*(grid[key] for key in grid))
+    ]
+    if family == "boosting":
+        for candidate in candidates:
+            candidate["random_state"] = 42
+    return candidates
+
+
 def model_grid(search: dict, model: str):
     """A model's own grid, falling back to its shared family grid (all boosting variants share "boosting")."""
     if model in search:
@@ -409,7 +456,10 @@ def live_variants(settings: dict, event_types) -> dict[tuple[str, str], str]:
     variants = {("seasonal_naive", "Baseline"): LIVE_LABELS["seasonal_naive"]}
     models = settings.get("models", [])
     search = settings.get("search", {})
+    included = settings.get("included_methods", DEFAULT_INCLUDED_METHODS)
     for model in ("sarimax", "gradient_boosting_live"):
+        if model not in included:
+            continue
         if model not in models:
             continue
         grid = model_grid(search, model) or {}
